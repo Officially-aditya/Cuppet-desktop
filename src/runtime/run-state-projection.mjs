@@ -9,15 +9,16 @@ export class RunStateProjection {
     this.#db = requireSqlRepository(repository);
   }
 
-  isActive(sessionId) {
+  isActive(sessionId, { includeSource = false } = {}) {
     const session = optionalText(sessionId);
     if (!session) return false;
     return Boolean(this.#db.prepare(`
       SELECT 1
       FROM runs
-      WHERE session_id=? AND status IN ('starting','running','waiting','settling')
+      WHERE (session_id=?${includeSource ? ' OR source_session_id=?' : ''})
+        AND status IN ('starting','running','waiting','settling')
       LIMIT 1
-    `).get(session));
+    `).get(session, ...(includeSource ? [session] : [])));
   }
 
   activeCount() {

@@ -1,5 +1,6 @@
 import { isWorkingDirectoryAccessFailure, providerFailureMetadata } from './providers/provider-failure.mjs';
 import { redactCredentials } from './credential-sanitization.mjs';
+import { inspectProviderRateLimit } from './provider-rate-limit.mjs';
 
 const ACCOUNT_PROVIDERS = new Set(['codex', 'opencode', 'claude-code', 'grok-build', 'github-copilot', 'mistral-vibe', 'kiro', 'antigravity']);
 
@@ -32,6 +33,13 @@ export function classifyProviderError(error, context = {}) {
   if (isWorkingDirectoryAccessFailure(`${error?.message ?? error}\n${structured?.diagnostic ?? ''}`)) {
     return projectAccessFailure(redactCredentials(structured?.diagnostic || raw, credentials), providerID, provider);
   }
+  const rateLimit = inspectProviderRateLimit(error);
+  if (rateLimit && !['authentication', 'executable_missing', 'model_unavailable'].includes(structured?.category)) {
+    return {
+      ...failure('rate_limit', 'Rate limit reached', `${provider} paused this turn.`, 'retry_later', raw, providerID, provider),
+      retryAt: rateLimit.retryAt,
+    };
+  }
   if (structured) {
     const projected = structuredProviderFailure({ ...structured, diagnostic: redactCredentials(structured.diagnostic, credentials) }, raw, providerID, provider);
     if (projected) return projected;
@@ -40,19 +48,13 @@ export function classifyProviderError(error, context = {}) {
   // Classification uses the original text; redaction must not change retry/auth
   // decisions when a short configured key happens to match an error keyword.
   const original = `${error?.name ?? ''}: ${error instanceof Error ? error.message : String(error ?? '')}`;
-  const lower = original.toLowerCase();
+  const lower = `${original} ${typeof error?.code === 'string' ? error.code : ''}`.toLowerCase();
   const status = statusCode(error, original);
 
   if (matches(lower, [
     'context length', 'context_length', 'maximum context', 'max context', 'prompt is too long',
     'too many tokens', 'token limit exceeded', 'input is too long', 'request too large',
   ])) return failure('context_limit', 'Conversation is too large', `${provider} cannot fit this conversation in the selected model's context window. Start a new chat, compact the conversation, or choose a model with a larger context window.`, 'change_context', raw, providerID, provider);
-
-  if (status === 429 || matches(lower, [
-    'rate limit', 'rate_limit', 'too many requests', 'resource_exhausted', 'resource exhausted',
-    'requests per minute', 'tokens per minute', 'requests per day', 'usage limit reached',
-    'weekly limit', 'daily limit', 'capacity limit', 'retry after', 'retry-after',
-  ])) return failure('rate_limit', 'Rate limit reached', `You've reached ${provider}'s current request or usage limit. Wait for the provider to reset the allowance, then retry, or switch providers.`, 'retry_later', raw, providerID, provider);
 
   if (status === 402 || matches(lower, [
     'insufficient_quota', 'insufficient quota', 'quota exceeded', 'quota_exceeded', 'credits exhausted',
@@ -93,7 +95,7 @@ export function classifyProviderError(error, context = {}) {
     return failure('streaming', 'Provider process stopped', `${provider}'s local process stopped unexpectedly. Retry the request; Cuppet will start a fresh provider process automatically.`, 'retry', raw, providerID, provider);
   }
 
-  if (matches(lower, ['timed out', 'timeout', 'deadline exceeded', 'etimedout'])) return failure('timeout', 'Provider timed out', `${provider} took too long to respond. Retry the request; if it keeps happening, switch providers or try again later.`, 'retry', raw, providerID, provider);
+  if (error?.code === 'ACP_STALLED' || matches(lower, ['timed out', 'timeout', 'deadline exceeded', 'etimedout'])) return failure('timeout', 'Provider timed out', `${provider} took too long to respond. Retry the request; if it keeps happening, switch providers or try again later.`, 'retry', raw, providerID, provider);
 
   if (matches(lower, [
     'enotfound', 'econnrefused', 'econnreset', 'ehostunreach', 'enetunreach', 'network error',

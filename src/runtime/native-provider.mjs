@@ -1,6 +1,5 @@
 import { providerRequest } from './provider-policy.mjs';
-import { fetchProvider } from './provider-fetch.mjs';
-import { redactCredentials } from './credential-sanitization.mjs';
+import { assertProviderResponse, createProviderResponseError, fetchProvider } from './provider-fetch.mjs';
 
 const ANTHROPIC_VERSION = '2023-06-01';
 
@@ -38,9 +37,11 @@ export class OpenAIResponsesProvider {
       body: JSON.stringify(request),
       signal,
     });
-    await assertOk(response, this.#config);
+    await assertProviderResponse(response, this.#config);
     if (isSse(response) && response.body) return consumeOpenAIResponsesSse(response.body, onDelta, signal, this.#config);
     const payload = await response.json();
+    const failure = payload?.response?.error ?? payload?.error;
+    if (failure) throw createProviderResponseError('OpenAI response failed', failure, this.#config);
     const result = openAIResponseResult(payload);
     if (!result.text && !result.toolCalls.length) throw new Error('OpenAI returned an empty response.');
     if (result.text) await onDelta(result.text);
@@ -82,9 +83,11 @@ export class AnthropicMessagesProvider {
       body: JSON.stringify(request),
       signal,
     });
-    await assertOk(response, this.#config);
+    await assertProviderResponse(response, this.#config);
     if (isSse(response) && response.body) return consumeAnthropicSse(response.body, onDelta, signal, this.#config);
     const payload = await response.json();
+    const failure = payload?.error;
+    if (failure) throw createProviderResponseError('Anthropic response failed', failure, this.#config);
     const result = anthropicResult(payload);
     if (!result.text && !result.toolCalls.length) throw new Error('Anthropic returned an empty response.');
     if (result.text) await onDelta(result.text);
@@ -129,11 +132,13 @@ export class GeminiInteractionsProvider {
       body: JSON.stringify(request),
       signal,
     });
-    await assertOk(response, this.#config);
+    await assertProviderResponse(response, this.#config);
     let result;
     if (isSse(response) && response.body) result = await consumeGeminiInteractionSse(response.body, onDelta, signal, this.#config);
     else {
       const payload = await response.json();
+      const failure = payload?.errors?.[0] ?? payload?.error;
+      if (failure) throw createProviderResponseError('Gemini interaction failed', failure, this.#config);
       result = geminiInteractionResult(payload);
       if (result.text) await onDelta(result.text);
     }
@@ -179,11 +184,13 @@ export class VertexGeminiProvider {
       body: JSON.stringify(request),
       signal,
     });
-    await assertOk(response, this.#config);
+    await assertProviderResponse(response, this.#config);
     let result;
     if (isSse(response) && response.body) result = await consumeVertexSse(response.body, onDelta, signal, this.#config);
     else {
       const payload = await response.json();
+      const failure = payload?.error;
+      if (failure) throw createProviderResponseError('Vertex Gemini response failed', failure, this.#config);
       result = vertexChunkResult(payload);
       if (result.text) await onDelta(result.text);
     }
@@ -256,9 +263,9 @@ export async function consumeOpenAIResponsesSse(body, onDelta = async () => {}, 
     } else if (type === 'response.incomplete') {
       throw new Error(`OpenAI response incomplete (${payload.response?.incomplete_details?.reason ?? 'unknown reason'}).`);
     } else if (type === 'response.failed') {
-      throw new Error(providerFailure(payload.response?.error ?? payload.error, 'OpenAI response failed', credentials));
+      throw createProviderResponseError('OpenAI response failed', payload.response?.error ?? payload.error, credentials);
     } else if (type === 'error') {
-      throw new Error(providerFailure(payload.error ?? payload, 'OpenAI stream failed', credentials));
+      throw createProviderResponseError('OpenAI stream failed', payload.error ?? payload, credentials);
     }
   }
   if (!completed) throw new Error('OpenAI stream ended before response.completed.');
@@ -299,7 +306,7 @@ export async function consumeAnthropicSse(body, onDelta = async () => {}, signal
     } else if (type === 'message_stop') {
       completed = true;
     } else if (type === 'error') {
-      throw new Error(providerFailure(payload.error, 'Anthropic stream failed', credentials));
+      throw createProviderResponseError('Anthropic stream failed', payload.error, credentials);
     }
   }
   if (!completed) throw new Error('Anthropic stream ended before message_stop.');
@@ -354,9 +361,9 @@ export async function consumeGeminiInteractionSse(body, onDelta = async () => {}
       usage = interaction.usage ?? usage;
       if (Array.isArray(interaction.steps) && interaction.steps.length) completeSteps = structuredClone(interaction.steps);
     } else if (type === 'interaction.failed') {
-      throw new Error(providerFailure(payload.interaction?.errors?.[0] ?? payload.error, 'Gemini interaction failed', credentials));
+      throw createProviderResponseError('Gemini interaction failed', payload.interaction?.errors?.[0] ?? payload.error, credentials);
     } else if (type === 'error') {
-      throw new Error(providerFailure(payload.error ?? payload, 'Gemini stream failed', credentials));
+      throw createProviderResponseError('Gemini stream failed', payload.error ?? payload, credentials);
     }
   }
   if (!completed) throw new Error('Gemini stream ended before interaction completion.');
@@ -376,7 +383,7 @@ export async function consumeVertexSse(body, onDelta = async () => {}, signal, c
   const calls = new Map();
   const modelParts = [];
   for await (const payload of ssePayloads(body, signal)) {
-    if (payload?.error) throw new Error(providerFailure(payload.error, 'Vertex Gemini stream failed', credentials));
+    if (payload?.error) throw createProviderResponseError('Vertex Gemini stream failed', payload.error, credentials);
     const chunk = vertexChunkResult(payload);
     if (chunk.text) {
       text += chunk.text;
@@ -792,29 +799,6 @@ function parseObject(value) {
   }
 }
 
-async function assertOk(response, credentials) {
-  if (response?.ok) return;
-  const status = Number(response?.status) || 0;
-  let detail = '';
-  try {
-    const raw = (await response.text()).trim();
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        detail = providerFailure(parsed?.error ?? parsed, '', credentials);
-      } catch {
-        detail = redactCredentials(raw, credentials).slice(0, 500);
-      }
-    }
-  } catch {}
-  throw new Error(`Provider request failed (${status})${detail ? `: ${detail}` : ''}`);
-}
-
-function providerFailure(value, fallback, credentials) {
-  if (typeof value === 'string') return redactCredentials(value, credentials).slice(0, 500);
-  const source = record(value);
-  return redactCredentials(source.message ?? source.detail ?? source.code ?? fallback, credentials).slice(0, 500);
-}
 
 function isSse(response) {
   return String(response?.headers?.get?.('content-type') ?? '').toLowerCase().includes('text/event-stream');

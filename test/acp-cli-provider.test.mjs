@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { localCliDescriptor } from '../src/runtime/local-cli-descriptors.mjs';
+import { classifyProviderError } from '../src/runtime/provider-error.mjs';
 import { AcpProviderAdapter } from '../src/runtime/providers/backends/acp.mjs';
 import { capabilitiesFromAcpSession } from '../src/runtime/providers/transports/acp/acp-capabilities.mjs';
 import { discoverAcpRuntimeCatalog } from '../src/runtime/providers/transports/acp/acp-discovery.mjs';
@@ -140,6 +141,23 @@ test('Kiro ACP compatibility accepts standard prompt requests and session/notifi
   });
   assert.equal(result.text, 'Kiro ready.');
   assert.equal(streamed, 'Kiro ready.');
+});
+
+test('ACP reports both Kiro notification versions and the Claude bridge rejection', { timeout: 5_000 }, async () => {
+  for (const [providerID, prompt, retryAt] of [
+    ['kiro', 'RATE_LIMIT_V2', null],
+    ['kiro', 'RATE_LIMIT_V3', 2_000_000_000_000],
+    ['claude-code', 'CLAUDE_FORWARDED_LIMIT', 2_000_000_000_000],
+  ]) {
+    const provider = new AcpProviderAdapter({ providerID, cliCommand: process.execPath, cliArgs: [kiroFixture] },
+      { descriptor: localCliDescriptor(providerID) });
+    await assert.rejects(provider.stream([{ role: 'user', content: prompt }], { projectRoot: tmpdir() }), error => {
+      const failure = classifyProviderError(error, { providerID });
+      assert.equal(failure.category, 'rate_limit');
+      assert.equal(failure.retryAt, retryAt);
+      return true;
+    });
+  }
 });
 
 test('Kiro legacy ACP models and model-dependent effort normalize into the shared catalog', async () => {

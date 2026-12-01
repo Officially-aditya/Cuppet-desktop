@@ -232,10 +232,8 @@ export class RuntimeService {
     }
     if (event.type === 'run.finished' && event.messageId) {
       const message = this.#db.getMessage?.(event.messageId);
-      this.#ownedTurnStore.finishRun(event.messageId, {
-        status: message?.status ?? 'complete',
-        ...(message?.status === 'error' ? { error: 'Generation failed.' } : {}),
-      });
+      const status = event.status ?? message?.status ?? 'complete';
+      this.#ownedTurnStore.finishRun(event.messageId, { status, ...(status === 'error' ? { error: 'Generation failed.' } : {}) });
     }
   }
   #isSessionActive(sessionId) {
@@ -416,13 +414,19 @@ export class RuntimeService {
   }
 
   async send(params) {
-    const sourceSessionId = params.sessionId; const text = typeof params.text === 'string' ? params.text.trim() : '';
-    if (!text) throw new Error('message text is required');
-    const slash = parseSlashCommand(text);
-    if (slash.kind === 'command') throw new Error(`Slash command /${slash.name} must be executed through the command registry`);
-    if (slash.kind === 'unknown') throw new Error(`Unknown Cuppet command: /${slash.name}`);
+    const sourceSessionId = params.sessionId;
+    const continuationId = params.continueMessageId;
     if (this.#isSessionActive(sourceSessionId)) throw new Error('this session is already generating');
     const existing = this.requireSession(sourceSessionId);
+    const paused = continuationId === undefined ? null : this.#requireRateLimit(existing, continuationId);
+    const originalUser = paused ? this.#db.getLatestChatMessage(sourceSessionId, 'user') : null;
+    const text = paused ? originalUser?.content : typeof params.text === 'string' ? params.text.trim() : '';
+    if (!text) throw new Error('message text is required');
+    if (!paused) {
+      const slash = parseSlashCommand(text);
+      if (slash.kind === 'command') throw new Error(`Slash command /${slash.name} must be executed through the command registry`);
+      if (slash.kind === 'unknown') throw new Error(`Unknown Cuppet command: /${slash.name}`);
+    }
     const projectBinding={projectId:existing.projectId??null};
     let project = null;
     if (existing.projectId) {
@@ -441,13 +445,14 @@ export class RuntimeService {
 
     for (const worker of this.#backgrounds.values()) worker.foregroundStarted();
     const ids = { user: `msg_${randomUUID()}`, assistant: `msg_${randomUUID()}`, marker: `msg_${randomUUID()}` };
-    let route = fallbackRoute(sourceSessionId, existing.projectId, 'PE3 not applicable');
+    let route = fallbackRoute(sourceSessionId, existing.projectId, paused ? 'Continuing the rate-limited turn' : 'PE3 not applicable');
     let router;
-    if (existing.projectId && process.env.CUPPET_PE3 !== '0') {
+    if (!paused && existing.projectId && process.env.CUPPET_PE3 !== '0') {
       try {
         router = await this.#pe3For(existing.projectId, project);
         route = await router.prepare({ sourceSessionId, prompt: text, attachments: params.attachments });
-        route = router.accept(route.token, { targetAvailable: (targetSessionId) => !this.#isSessionActive(targetSessionId) });
+        route = router.accept(route.token, { targetAvailable: (targetSessionId) => !this.#isSessionActive(targetSessionId)
+          && (targetSessionId === sourceSessionId || !this.#db.hasPendingRateLimit(targetSessionId)) });
       } catch (error) {
         if (router && route?.token) router.abort(route.token, cleanError(error));
         route = fallbackRoute(sourceSessionId, existing.projectId, `PE3 preserved source after routing fallback: ${cleanError(error)}`);
@@ -457,7 +462,14 @@ export class RuntimeService {
 
     let delivery;
     const turnAttachments = Array.isArray(params.attachments) ? params.attachments : [];
-    if (router && route.state === 'accepted') {
+    if (paused) {
+      delivery = this.#db.transaction(() => {
+        if (this.#isSessionActive(sourceSessionId)) throw new Error('this session is already generating');
+        this.#requireRateLimit(this.requireSession(sourceSessionId), continuationId);
+        const assistant = this.#db.appendMessage({ id: ids.assistant, sessionId: sourceSessionId, role: 'assistant', status: 'streaming' });
+        return { user: originalUser, assistant, targetSession: this.#db.getSessionSummary(sourceSessionId) };
+      });
+    } else if (router && route.state === 'accepted') {
       try {
         const committed = await router.commit(route.token, (tx) => this.#db.transaction(() => this.#writeRoutedTurn({ tx, ids, text, projectId: existing.projectId, attachments: route.attachments?.length ? route.attachments : turnAttachments })));
         route = committed.route;
@@ -476,7 +488,7 @@ export class RuntimeService {
     if (delivery.sourceSession) this.#emit({ type: 'session.updated', session: delivery.sourceSession });
     if (delivery.targetSession) this.#emit({ type: 'session.updated', session: delivery.targetSession });
     if (route.action !== 'continue') this.#emit({ type: 'pe3.routed', ...route });
-    this.#emit({ type: 'message.created', message: delivery.user });
+    if (!paused) this.#emit({ type: 'message.created', message: delivery.user });
     this.#emit({ type: 'message.created', message: delivery.assistant });
 
     if (delivery.provisionalTitle) {
@@ -484,6 +496,7 @@ export class RuntimeService {
     }
 
     const controller = new AbortController();
+    const queueOwnerSessionId = paused?.rateLimit.sourceSessionId ?? sourceSessionId;
     const execution = {
       controller,
       sessionId: targetSessionId,
@@ -496,18 +509,52 @@ export class RuntimeService {
       completedTexts: [],
       projectId:existing.projectId??null,
       projectRoot:project?.canonicalPath??null,
-      sourceSessionId,
+      sourceSessionId: queueOwnerSessionId,
       route,
     };
     this.#liveExecutions.set(targetSessionId, execution);
-    this.#emit({ type: 'run.started', sessionId: targetSessionId, sourceSessionId, messageId: delivery.assistant.id, projectId: projectBinding.projectId, mode: this.#cognitive.mode(targetSessionId), pe3: route });
-    const runGeneration = () => this.#generate({ sessionId: targetSessionId, assistantId: delivery.assistant.id, userId: delivery.user.id, execution, provider: params.provider, signal: controller.signal, projectId: existing.projectId ?? null, projectRoot: project?.canonicalPath ?? null, refreshPaths: route.refreshPaths ?? [], attachments: route.attachments ?? [], integrations });
+    this.#emit({ type: 'run.started', sessionId: targetSessionId, sourceSessionId: queueOwnerSessionId, messageId: delivery.assistant.id, projectId: projectBinding.projectId, mode: this.#cognitive.mode(targetSessionId), pe3: route });
+    const runGeneration = () => this.#generate({ sessionId: targetSessionId, assistantId: delivery.assistant.id, userId: delivery.user.id, execution, provider: params.provider, signal: controller.signal, projectId: existing.projectId ?? null, projectRoot: project?.canonicalPath ?? null, refreshPaths: route.refreshPaths ?? [], attachments: route.attachments ?? [], integrations, continuing: Boolean(paused) });
     if (this.#tst && typeof this.#tst.runWithProject === 'function') {
       void this.#tst.runWithProject({ sessionId: targetSessionId, projectId: existing.projectId ?? null, projectRoot: project?.canonicalPath ?? null, signal: controller.signal }, runGeneration);
     } else {
       void runGeneration();
     }
     return { accepted: true, sessionId: targetSessionId, sourceSessionId, messageId: delivery.assistant.id, projectId: projectBinding.projectId, mode: this.#cognitive.mode(targetSessionId), pe3: route };
+  }
+
+  #requireRateLimit(session, messageId) {
+    if (session.archivedAt || session.deletedAt) throw new Error('Restore this chat before continuing.');
+    const latest = this.#db.getLatestChatMessage(session.id);
+    if (!latest || latest.id !== messageId || latest.role !== 'assistant' || latest.status !== 'error' || !latest.rateLimit) {
+      throw new Error('This turn is no longer waiting to continue.');
+    }
+    if (latest.rateLimit.retryAt > Date.now()) throw new Error('The provider rate limit is still active.');
+    return latest;
+  }
+
+  #continuationPrompt(sessionId, userId, messages, provider) {
+    const start = messages.findIndex(message => message.id === userId);
+    const user = start >= 0 ? messages[start] : null;
+    const attempts = start >= 0 ? messages.slice(start + 1).filter(message => message.role === 'assistant').slice(-12) : [];
+    const executions = this.#db.listToolExecutions(sessionId, { messageIds: attempts.map(message => message.id) })
+      .filter(tool => tool.status !== 'running').slice(-6);
+    const toolResults = executions.map(tool => ({
+      tool: tool.toolName,
+      status: tool.status,
+      arguments: redactCredentials(tool.argumentsJson, provider).slice(0, 350),
+      output: redactCredentials(tool.output, provider).slice(-700),
+    }));
+    const files = (user?.attachments ?? []).filter(attachment => !attachment.dataUrl)
+      .map(attachment => ({ name: attachment.name, path: attachment.path }));
+    return {
+      role: 'user',
+      content: [
+        'Continue my previous request from where you left off. Use the saved conversation and the current project state to avoid repeating completed work.',
+        ...(files.length ? [`Files attached to the previous request:\n${JSON.stringify(files)}`] : []),
+        ...(toolResults.length ? [`Recorded tool results from the interrupted turn:\n${JSON.stringify(toolResults)}`] : []),
+      ].join('\n\n'),
+    };
   }
 
   #writeRoutedTurn({ tx, ids, text, projectId, attachments = [] }) {
@@ -587,7 +634,7 @@ export class RuntimeService {
     throw new Error('session did not become idle before steer');
   }
 
-  async #generate({ sessionId, assistantId, userId, execution = null, provider, signal, projectId = null, projectRoot = null, refreshPaths = [], attachments = [], integrations = [] }) {
+  async #generate({ sessionId, assistantId, userId, execution = null, provider, signal, projectId = null, projectRoot = null, refreshPaths = [], attachments = [], integrations = [], continuing = false }) {
     const currentAssistantId = () => execution?.activeAssistantId ?? assistantId;
     const enrichment = this.#activeEnrichment({ sessionId, provider, projectId, projectRoot, signal, currentAssistantId });
     const takeSteering = () => execution ? execution.steering.splice(0, execution.steering.length) : [];
@@ -615,8 +662,10 @@ export class RuntimeService {
         integrations = [...integrations, 'mcp'];
       }
       for (;;) {
-        const durable = this.#db.getSessionMessages(sessionId)
-          .filter((message) => message.status !== 'streaming')
+        const history = this.#db.getSessionMessages(sessionId).filter(message => message.status !== 'streaming');
+        const continuation = continuing ? this.#continuationPrompt(sessionId, userId, history, provider) : null;
+        const durable = history
+          .filter(message => !message.rateLimit || message.content.trim())
           .map((message) => {
             const imageAttachments = Array.isArray(message.attachments)
               ? message.attachments.filter((a) => typeof a.dataUrl === 'string' && a.dataUrl && (!a.mime || a.mime.startsWith('image/')))
@@ -641,7 +690,7 @@ export class RuntimeService {
         const adapter = this.#providerFactory(orchestrationEnabled ? { ...provider, cuppetOrchestrationBridge: true } : provider ?? {});
         await this.#tools.run({
           adapter,
-          messages: routedMessages.map((msg) => ({
+          messages: (continuation ? [...routedMessages, continuation] : routedMessages).map((msg) => ({
             role: msg.role,
             content: msg.content,
             ...(Array.isArray(msg.imageAttachments) && msg.imageAttachments.length ? { imageAttachments: msg.imageAttachments } : {}),
@@ -685,6 +734,7 @@ export class RuntimeService {
           },
         });
         if (signal.aborted || this.#closed) throw abortError();
+        continuing = false;
         const pending = takeSteering();
         if (!pending.length || !applySteering(pending).length) break;
       }
@@ -695,13 +745,21 @@ export class RuntimeService {
       flushDeltas();
       if (this.#closed) return;
       const stopped = signal.aborted || error?.name === 'AbortError';
-      const assistantMessageId = currentAssistantId();
-      const current = this.#db.getMessage(assistantMessageId);
       const failure = stopped ? null : classifyProviderError(error, { provider });
-      const errorContent = failure ? (current?.content ? `${current.content}\n\n${failure.chatMessage}` : failure.chatMessage) : current?.content ?? '';
-      completedMessage = this.#db.updateMessage(assistantMessageId, { status: stopped ? 'stopped' : 'error', content: stopped ? current?.content ?? '' : errorContent });
+      const rateLimit = failure?.category === 'rate_limit' ? {
+        message: failure.message,
+        retryAt: failure.retryAt,
+        ...(execution?.sourceSessionId && execution.sourceSessionId !== sessionId ? { sourceSessionId: execution.sourceSessionId } : {}),
+      } : null;
+      if (rateLimit) applySteering(takeSteering());
+      const assistantMessageId = currentAssistantId();
+      const content = this.#db.getMessage(assistantMessageId)?.content ?? '';
+      const errorContent = failure && !rateLimit ? [content, failure.chatMessage].filter(Boolean).join('\n\n') : content;
+      completedMessage = this.#db.transaction(() => this.#db.updateMessage(assistantMessageId, {
+        status: stopped ? 'stopped' : 'error', content: errorContent, rateLimit,
+      }));
       this.#emit({ type: 'message.completed', message: completedMessage });
-      if (!stopped) this.#emit({ type: 'runtime.error', sessionId, message: failure.toastMessage, providerError: failure });
+      if (failure) this.#emit({ type: 'runtime.error', sessionId, message: failure.toastMessage, providerError: failure });
     } finally {
       enrichment?.close();
       flushDeltas();
@@ -710,7 +768,7 @@ export class RuntimeService {
       const ownsExecution = currentExecution === execution || currentExecution?.assistantId === assistantId;
       if (ownsExecution) this.#liveExecutions.delete(sessionId);
       const session = this.#db.getSessionSummary(sessionId); if (session) this.#emit({ type: 'session.updated', session });
-      this.#emit({ type: 'run.finished', sessionId, messageId: assistantId, projectId: currentExecution?.projectId ?? session?.projectId ?? null });
+      this.#emit({ type: 'run.finished', sessionId, messageId: assistantId, status: completedMessage?.status, projectId: currentExecution?.projectId ?? session?.projectId ?? null });
       // Best-effort TST bookkeeping must not hold the foreground run open.
       if (this.#tst?.configured) void this.#tst.turnCompleted(sessionId).catch(() => undefined);
       if (!enrichment && ownsExecution && completedMessage?.status === 'complete') {

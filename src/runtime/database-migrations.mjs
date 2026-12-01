@@ -230,6 +230,13 @@ const migrations = [
       END;
     `);
   },
+  function rateLimitContinuations(db) {
+    db.exec(`
+      ALTER TABLE messages ADD COLUMN rate_limit_json TEXT;
+      CREATE INDEX idx_messages_rate_limited ON messages(session_id, sequence)
+        WHERE rate_limit_json IS NOT NULL AND status='error';
+    `);
+  },
 ];
 
 export const DATABASE_SCHEMA_VERSION = migrations.length;

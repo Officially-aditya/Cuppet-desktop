@@ -14,11 +14,16 @@ export function sessionProjection(session, { beforeSequence, limit } = {}) {
   const before = Number.isSafeInteger(beforeSequence) && beforeSequence > 0 ? beforeSequence : Infinity;
   const eligible = all.filter((message) => message.sequence < before);
   const count = Number.isSafeInteger(limit) ? Math.min(80, Math.max(1, limit)) : 40;
-  let messages = eligible.slice(-count).map((message) => ({
-    id: message.id, sequence: message.sequence, role: message.role, status: message.status,
-    content: String(message.content ?? '').slice(0, MAX_TEXT),
-    ...(String(message.content ?? '').length > MAX_TEXT ? { truncated: true } : {}),
-  }));
+  let messages = eligible.slice(-count).map((message) => {
+    const content = String(message.content ?? '');
+    const notice = typeof message.rateLimit?.message === 'string'
+      ? `\n\nRate limit reached. ${message.rateLimit.message.slice(0, 500)}` : '';
+    return {
+      id: message.id, sequence: message.sequence, role: message.role, status: message.status,
+      content: content.slice(0, MAX_TEXT - notice.length) + (content ? notice : notice.trimStart()),
+      ...(content.length + notice.length > MAX_TEXT ? { truncated: true } : {}),
+    };
+  });
   const ids = new Set(messages.map((message) => message.id));
   const tools = new Map();
   const reasoning = new Map();

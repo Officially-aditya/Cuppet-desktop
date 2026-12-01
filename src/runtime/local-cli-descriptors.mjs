@@ -74,6 +74,7 @@ const DESCRIPTORS = Object.freeze({
   }),
   kiro: descriptor({
     id: 'kiro', label: 'Kiro', transport: 'acp', command: 'kiro-cli', args: ['acp'], versionArgs: ['--version'], envOverride: 'CUPPET_KIRO_BIN',
+    rateLimitNotifications: Object.freeze(['_kiro/error/rate_limit', '_kiro.dev/error/rate_limit']),
     loginHint: 'Run `kiro-cli` in Terminal once and complete sign-in, then retry.',
     cleanupSessions: deleteKiroSessions,
     cleanupRequiresProcessExit: true,

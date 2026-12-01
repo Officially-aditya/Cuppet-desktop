@@ -175,6 +175,9 @@ function registerIpc() {
     if (parsed.kind === 'command') return executeDesktopCommand(request, sessionId, parsed);
     return request('session.send', { sessionId, text, attachments: validateAttachments(attachments), provider: settings.runtimeValue() });
   });
+  handle('sessions.continue', (_event, sessionId, messageId) => request('session.send', {
+    sessionId, continueMessageId: messageId, provider: settings.runtimeValue(),
+  }));
   handle('sessions.stop', (_event, sessionId) => request('session.stop', { sessionId }));
   handle('sessions.undoStatus', (_event, sessionId) => request('session.undo.status', { sessionId: boundedId(sessionId) }));
   handle('sessions.undo', (_event, sessionId) => request('session.undo', { sessionId: boundedId(sessionId) }));

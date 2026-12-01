@@ -88,12 +88,13 @@ const emit = (event) => {
       const durableRun = turnStore.getRun(event.messageId);
       queueOwnerSessionId = durableRun?.sourceSessionId ?? durableRun?.sessionId ?? event.sessionId;
       const message = localState?.getMessage?.(event.messageId);
-      turnStore.finishRun(event.messageId, {
-        status: message?.status ?? 'complete',
-        ...(message?.status === 'error' ? { error: 'Generation failed.' } : {}),
-      });
+      const status = event.status ?? message?.status ?? 'complete';
+      turnStore.finishRun(event.messageId, { status, ...(status === 'error' ? { error: 'Generation failed.' } : {}) });
     }
-    queueMicrotask(() => void drainQueued(queueOwnerSessionId));
+    queueMicrotask(() => {
+      void drainQueued(queueOwnerSessionId);
+      if (event.sessionId !== queueOwnerSessionId) void drainQueued(event.sessionId);
+    });
   }
   write({ kind: 'event', event });
   remote?.handleRuntimeEvent(event);
@@ -353,7 +354,7 @@ async function sendOrQueue(params = {}, commandId = null) {
     if (replay?.replay) return replay.result;
   }
 
-  if (sessionId && runState.isActive(sessionId)) {
+  if (params.continueMessageId === undefined && sessionId && runState.isActive(sessionId)) {
     let item;
     let result;
     try {
@@ -404,7 +405,7 @@ async function sendOrQueue(params = {}, commandId = null) {
 }
 
 async function drainQueued(ownerSessionId) {
-  if (!ownerSessionId || runState.isActive(ownerSessionId) || !currentProviderConfig) return;
+  if (!ownerSessionId || runState.isActive(ownerSessionId, { includeSource: true }) || !currentProviderConfig || localState.hasPendingRateLimit(ownerSessionId)) return;
   const item = turnStore.claimNext(ownerSessionId);
   if (!item) return;
   emit({ type: 'queue.started', sessionId: ownerSessionId, queueId: item.id, queuedAt: item.queuedAt });

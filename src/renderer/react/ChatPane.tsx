@@ -37,6 +37,7 @@ export type ChatPaneProps = {
   onSteerQueued?: (turn: QueuedTurn) => void | Promise<void>;
   onTerminalOpenChange?: (open: boolean) => void;
   onSend: (text: string, deliveryMode: DeliveryMode, attachments: Attachment[]) => Promise<{ clear: boolean; commandResult?: CommandResult }>;
+  onContinue?: (sessionId: string, messageId: string) => Promise<void>;
   onOpenFolder?: () => void;
   onCloneRepository?: () => void;
   onConfigureProvider?: () => void;
@@ -81,7 +82,7 @@ export function ChatPane(props: ChatPaneProps) {
       }}>
       {isDraggingOver && <div className="chat-dropzone-overlay" aria-hidden="true"><div className="chat-dropzone-indicator">Drop images or files to attach</div></div>}
       <ChatTranscript ref={transcriptRef} session={session} loading={props.loading} project={project} running={running} transcript={transcript} pending={pending}
-        onInspectDiff={onInspectDiff} onOpenLightbox={setLightboxImage}
+        onInspectDiff={onInspectDiff} onOpenLightbox={setLightboxImage} onContinue={props.onContinue}
         onOpenFolder={props.onOpenFolder} onCloneRepository={props.onCloneRepository} onConfigureProvider={props.onConfigureProvider} />
       <ChatComposer {...props} ref={composerRef} paneRef={paneRef} contextUsage={contextUsage}
         onSubmitStart={() => transcriptRef.current?.followLatest()} onOpenLightbox={setLightboxImage} />

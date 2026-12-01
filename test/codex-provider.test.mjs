@@ -3,6 +3,63 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { CodexSessionRuntime, CodexSubscriptionProvider } from '../src/runtime/codex-provider.mjs';
 import { JournaledToolRuntime } from '../src/runtime/journaled-tool-runtime.mjs';
+import { classifyProviderError } from '../src/runtime/provider-error.mjs';
+
+test('Codex reads its own exhausted windows once for a terminal rate limit', { timeout: 5_000 }, async t => {
+  const now = Math.floor(Date.now() / 1000);
+  const response = {
+    rateLimits: { limitId: 'codex', primary: { usedPercent: 15, resetsAt: now + 5_000 } },
+    rateLimitsByLimitId: {
+      'selected-model': {
+        limitId: 'selected-model',
+        primary: { usedPercent: 100, resetsAt: now + 1_000 },
+        secondary: { usedPercent: 100, resetsAt: now + 2_000 },
+      },
+      unrelated: { limitId: 'unrelated', primary: { usedPercent: 100, resetsAt: now + 9_000 } },
+    },
+  };
+  const cases = [
+    { name: 'uses the later exhausted window', error: { codexErrorInfo: 'usageLimitExceeded' }, expected: (now + 2_000) * 1000, reads: 1 },
+    { name: 'uses explicit reset metadata', error: { codexErrorInfo: 'usageLimitExceeded', resetsAt: now + 3_000 }, expected: (now + 3_000) * 1000, reads: 0 },
+    { name: 'falls back to manual continuation if the read fails', error: { codexErrorInfo: 'usageLimitExceeded' }, readFails: true, expected: null, reads: 1 },
+    { name: 'ignores a retryable notification on a different failure', error: { codexErrorInfo: 'unauthorized', message: 'Unauthorized' }, reads: 0 },
+  ];
+  for (const sample of cases) await t.test(sample.name, async () => {
+    const client = new FakeCodexClient({ toolCall: false });
+    let quotaReads = 0;
+    const request = client.request.bind(client);
+    client.request = (method, ...args) => {
+      if (method !== 'account/rateLimits/read') return request(method, ...args);
+      quotaReads += 1;
+      assert.ok(args[1] <= 3_000);
+      if (sample.readFails) return Promise.reject(new Error('Account read unavailable'));
+      return Promise.resolve(response);
+    };
+    client.finish = () => {
+      client.emit('notification', { method: 'error', params: {
+        threadId: 'thread-1', turnId: 'turn-1', willRetry: true,
+        error: { codexErrorInfo: 'usageLimitExceeded' },
+      } });
+      client.emit('notification', { method: 'turn/completed', params: {
+        threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error: sample.error },
+      } });
+    };
+    const runtime = new CodexSessionRuntime({ configuration: {
+      providerID: 'codex', model: 'selected-model', codexLaunch: { command: 'fake' }, clientFactory: () => client,
+    } });
+    try {
+      await assert.rejects(runtime.runTurn({ messages: [{ role: 'user', content: 'hello' }] }), error => {
+        const failure = classifyProviderError(error, { providerID: 'codex' });
+        assert.equal(failure.category, sample.error.codexErrorInfo === 'unauthorized' ? 'authentication' : 'rate_limit');
+        assert.equal(failure.retryAt, sample.expected);
+        return true;
+      });
+      assert.equal(quotaReads, sample.reads);
+    } finally {
+      await runtime.close();
+    }
+  });
+});
 
 class FakeCodexClient extends EventEmitter {
   constructor({ account = { type: 'chatgpt', planType: 'plus' }, toolCall = true } = {}) {

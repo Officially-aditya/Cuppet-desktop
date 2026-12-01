@@ -127,8 +127,10 @@ export class CodexAppServerClient extends EventEmitter {
       const pending = this.#pending.get(message.id);
       if (!pending) return;
       this.#pending.delete(message.id);
-      if (message.error) pending.reject(new Error(String(message.error.message || 'Codex app-server request failed')));
-      else pending.resolve(message.result);
+      if (message.error) {
+        const error = new Error(String(message.error.message || 'Codex app-server request failed'));
+        pending.reject(Object.assign(error, { rpcCode: message.error.code, data: message.error.data }));
+      } else pending.resolve(message.result);
       return;
     }
     if (message.method && Object.prototype.hasOwnProperty.call(message, 'id')) {

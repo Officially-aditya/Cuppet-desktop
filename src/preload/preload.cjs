@@ -251,6 +251,10 @@ for (const [path, channel] of [
     "cuppet:session:send"
   ],
   [
+    "sessions.continue",
+    "cuppet:session:continue"
+  ],
+  [
     "sessions.stop",
     "cuppet:session:stop"
   ],

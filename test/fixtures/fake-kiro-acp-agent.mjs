@@ -88,6 +88,20 @@ rl.on('line', (line) => {
       return;
     }
     const prompt = message.params.prompt.map((item) => String(item?.text ?? '')).join('');
+    if (prompt.includes('RATE_LIMIT_V')) {
+      const isV3 = prompt.includes('RATE_LIMIT_V3');
+      const method = isV3 ? '_kiro/error/rate_limit' : '_kiro.dev/error/rate_limit';
+      write({ jsonrpc: '2.0', method, params: { sessionId: 'different-session', resetsAt: 2_000_000_100 } });
+      write({ jsonrpc: '2.0', method, params: { sessionId, ...(isV3 ? { resetsAt: 2_000_000_000 } : {}) } });
+      return;
+    }
+    if (prompt.includes('CLAUDE_FORWARDED_LIMIT')) {
+      write({ jsonrpc: '2.0', id: message.id, error: {
+        code: -32603, message: 'Internal error',
+        data: { errorKind: 'rate_limit', rateLimit: { status: 'rejected', resetsAt: 2_000_000_000 } },
+      } });
+      return;
+    }
     if (prompt.includes('ASSERT_CONFIG') && (model !== 'kiro/model-b' || effort !== 'max')) {
       write({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: `wrong config ${model}/${effort}` } });
       return;

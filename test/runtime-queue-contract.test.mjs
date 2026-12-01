@@ -33,7 +33,7 @@ test('external session sends are serialized per source session before durable ru
 test('durable runs are the only active-session authority in the runtime host', () => {
   assert.match(source, /new RunStateProjection\(repository\)/);
   assert.match(source, /runState\.isActive\(sessionId\)/);
-  assert.match(source, /runState\.isActive\(ownerSessionId\)/);
+  assert.match(source, /runState\.isActive\(ownerSessionId,\s*\{\s*includeSource: true\s*\}\)/);
   assert.match(source, /runState\.isActive\(runSessionId\)/);
   assert.doesNotMatch(source, /activeSessions/, 'runtime main must not keep an in-memory active-session mirror of durable runs');
 });

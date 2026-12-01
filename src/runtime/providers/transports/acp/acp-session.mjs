@@ -312,9 +312,9 @@ export class AcpSessionRuntime {
     this.#activeTurn = turn;
     this.#state = 'running';
     let output = '';
-    let retryFailure = null;
-    let rejectRetry;
-    const retryLimit = new Promise((_, reject) => { rejectRetry = reject; });
+    let terminalFailure = null;
+    let rejectPromptFailure;
+    const promptFailure = new Promise((_, reject) => { rejectPromptFailure = reject; });
     const emit = async (activity) => {
       if (!activity) return;
       this.#touchActiveTurn();
@@ -325,9 +325,15 @@ export class AcpSessionRuntime {
       await notifyObserver(hooks.onActivity, activity);
     };
     this.#rpc.setNotificationHandler(async (message) => {
-      if (message.method !== 'session/update' && message.method !== 'session/notification') return;
       const params = record(message.params);
       if (params.sessionId && String(params.sessionId) !== sessionId) return;
+      if (this.#descriptor.rateLimitNotifications?.includes(message.method)) {
+        if (this.#activeTurn !== turn || turn.cancelled || terminalFailure) return;
+        terminalFailure = Object.assign(new Error(`${this.#descriptor.label} reached a rate limit.`), { code: 'rate_limit', data: params });
+        rejectPromptFailure(terminalFailure);
+        return;
+      }
+      if (message.method !== 'session/update' && message.method !== 'session/notification') return;
       if (!turn.steeringReady) {
         turn.steeringReady = true;
         void Promise.resolve(hooks.onSteeringReady?.()).catch(() => undefined);
@@ -338,13 +344,13 @@ export class AcpSessionRuntime {
       const activity = this.#normalizer.normalize(update);
       const maxRetries = Number(this.#descriptor.maxPromptRetries);
       if (maxRetries > 0 && activity?.code === 'provider_retry' && activity.attempt > maxRetries) {
-        if (retryFailure) return;
-        retryFailure = providerFailureError(`${this.#descriptor.label} stopped after ${maxRetries} unsuccessful provider retries.`, {
+        if (terminalFailure) return;
+        terminalFailure = providerFailureError(`${this.#descriptor.label} stopped after ${maxRetries} unsuccessful provider retries.`, {
           code: 'PROVIDER_RETRY_LIMIT', category: 'provider_unavailable', action: 'retry_later',
           diagnostic: activity.detail || activity.message,
         });
         this.#rpc.notify('session/cancel', { sessionId });
-        rejectRetry(retryFailure);
+        rejectPromptFailure(terminalFailure);
         return;
       }
       await emit(activity);
@@ -360,23 +366,23 @@ export class AcpSessionRuntime {
     try {
       const prompt = await Promise.race([this.#rpc.request(
         'session/prompt',
-        sessionPromptParams(this.#descriptor, sessionId, serializeConversation(input.messages ?? [])),
+        sessionPromptParams(this.#descriptor, sessionId, input.messages ?? [], this.#initialized?.agentCapabilities?.promptCapabilities),
         PROMPT_TIMEOUT_MS,
-      ), retryLimit]);
+      ), promptFailure]);
       if (turn.stalled) throw stalledError(this.#descriptor);
       if (signal?.aborted || turn.cancelled) throw abortError();
-      await turn.completion.afterPrompt(prompt);
+      await Promise.race([turn.completion.afterPrompt(prompt), promptFailure]);
       if (turn.stalled) throw stalledError(this.#descriptor);
       if (signal?.aborted || turn.cancelled) throw abortError();
       return { text: output, toolCalls: [], usage: normalizeUsage(prompt?.usage ?? prompt?._meta?.usage), stopReason: text(prompt?.stopReason) || null };
     } catch (error) {
-      if (retryFailure) {
+      if (signal?.aborted || turn.cancelled || error?.name === 'AbortError') throw abortError();
+      if (terminalFailure) {
         this.#state = 'error';
         await this.#rpc.close();
-        throw retryFailure;
+        throw terminalFailure;
       }
       if (turn.stalled) throw stalledError(this.#descriptor);
-      if (signal?.aborted || turn.cancelled || error?.name === 'AbortError') throw abortError();
       throw enrichProviderError(this.#descriptor, error, this.#rpc.stderr(), this.#projectRoot);
     } finally {
       signal?.removeEventListener?.('abort', onAbort);
@@ -793,8 +799,17 @@ function normalizeSessionSelection(selection) {
     effort: text(source.effort) || null,
   };
 }
-function sessionPromptParams(descriptor, sessionId, textValue) {
-  const content = [{ type: 'text', text: textValue }];
+function sessionPromptParams(descriptor, sessionId, messages, capabilities) {
+  const content = [{ type: 'text', text: serializeConversation(messages) }];
+  if (capabilities?.image === true) {
+    for (const message of Array.isArray(messages) ? messages : []) {
+      if (message?.role !== 'user' || !Array.isArray(message.imageAttachments)) continue;
+      for (const attachment of message.imageAttachments) {
+        const match = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(attachment?.dataUrl ?? '');
+        if (match) content.push({ type: 'image', mimeType: match[1], data: match[2] });
+      }
+    }
+  }
   const parameter = descriptor?.promptParameter === 'content' ? 'content' : 'prompt';
   return { sessionId, [parameter]: content };
 }
@@ -817,7 +832,7 @@ function enrichProviderError(descriptor, error, stderr, cwd) {
   }
   const detail = cleanError(stderr).trim();
   if (/not found|ENOENT/i.test(message)) return new Error(`${descriptor.label} CLI was not found. ${descriptor.loginHint}`);
-  return new Error(detail && !message.includes(detail) ? `${descriptor.label}: ${message}\n${detail}` : `${descriptor.label}: ${message}`);
+  return new Error(detail && !message.includes(detail) ? `${descriptor.label}: ${message}\n${detail}` : `${descriptor.label}: ${message}`, { cause: error });
 }
 export function isAcpAuthenticationRequired(error) {
   return Number(error?.rpcCode) === -32000 && /auth|credential|api.?key|log.?in|sign.?in/i.test(error?.message ?? '')

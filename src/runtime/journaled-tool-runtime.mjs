@@ -1,5 +1,6 @@
 import { ToolRuntime, workspacePathArgument } from './tool-runtime.mjs';
 import { redactCredentials } from './credential-sanitization.mjs';
+import { inspectProviderRateLimit } from './provider-rate-limit.mjs';
 import { ProviderRuntimeManager } from './providers/runtime-manager.mjs';
 import { ExecutionKernel } from './execution/execution-kernel.mjs';
 import { executionCapabilities } from './execution/execution-capabilities.mjs';
@@ -375,7 +376,7 @@ class ToolMutationCapture {
       });
     } catch (error) {
       const stopped = options?.signal?.aborted || error?.name === 'AbortError';
-      if (this.#previewPolicy !== 'defer-unclassified' && pendingText) {
+      if (pendingText && (this.#previewPolicy !== 'defer-unclassified' || (!stopped && inspectProviderRateLimit(error)))) {
         await finalDelta(pendingText, stopped ? { stoppedPartial: true } : {});
         pendingText = '';
       }

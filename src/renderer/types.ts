@@ -1,3 +1,5 @@
+import type { RateLimitPause } from '../shared/runtime-contracts';
+
 export type Project = {
   id: string;
   name: string;
@@ -15,6 +17,7 @@ export type Message = {
   role: 'user' | 'assistant' | 'system' | string;
   content: string;
   attachments?: Attachment[];
+  rateLimit?: RateLimitPause;
   status?: string;
   sequence?: number;
   createdAt?: number;

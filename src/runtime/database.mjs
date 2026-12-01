@@ -5,6 +5,7 @@ import { migrateDatabase } from './database-migrations.mjs';
 
 const MESSAGE_STATUSES = new Set(['complete', 'streaming', 'stopped', 'interrupted', 'error']);
 const TOOL_STATUSES = new Set(['running', 'complete', 'error', 'rejected']);
+const MESSAGE_COLUMNS = 'id,session_id AS sessionId,sequence,role,content,attachments_json AS attachmentsJson,rate_limit_json AS rateLimitJson,status,created_at AS createdAt,updated_at AS updatedAt';
 const SEARCH_INDEX_BATCH_SIZE = 25;
 const SEARCH_INDEX_BATCH_DELAY_MS = 25;
 
@@ -28,7 +29,7 @@ export class ConversationDatabase {
     this.#scheduleSearchIndex(250);
     this.#appendContent = this.#db.prepare('UPDATE messages SET content=content||?,updated_at=? WHERE id=?');
     this.#touchStreamingSession = this.#db.prepare('UPDATE sessions SET updated_at=? WHERE id=(SELECT session_id FROM messages WHERE id=?)');
-    this.#sessionMessages = this.#db.prepare('SELECT id,session_id AS sessionId,sequence,role,content,attachments_json AS attachmentsJson,status,created_at AS createdAt,updated_at AS updatedAt FROM messages WHERE session_id=? ORDER BY sequence');
+    this.#sessionMessages = this.#db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE session_id=? ORDER BY sequence`);
     this.#activityMessage = this.#db.prepare('SELECT session_id AS sessionId FROM messages WHERE id=?');
     this.#nextActivitySequence = this.#db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS sequence FROM message_activities WHERE message_id=?');
     this.#insertActivity = this.#db.prepare('INSERT INTO message_activities (session_id,message_id,sequence,source,activity_json,created_at) VALUES (?,?,?,?,?,?)');
@@ -158,7 +159,7 @@ export class ConversationDatabase {
     if (!session) return null;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) throw new Error('invalid session window limit');
     if (beforeSequence !== undefined && (!Number.isSafeInteger(beforeSequence) || beforeSequence < 1)) throw new Error('invalid session history cursor');
-    const rows = this.#db.prepare(`SELECT id,session_id AS sessionId,sequence,role,content,attachments_json AS attachmentsJson,status,created_at AS createdAt,updated_at AS updatedAt FROM messages WHERE session_id=?${beforeSequence === undefined ? '' : ' AND sequence<?'} ORDER BY sequence DESC LIMIT ?`)
+    const rows = this.#db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE session_id=?${beforeSequence === undefined ? '' : ' AND sequence<?'} ORDER BY sequence DESC LIMIT ?`)
       .all(id, ...(beforeSequence === undefined ? [] : [beforeSequence]), limit + 1);
     const hasMore = rows.length > limit;
     const messages = rows.slice(0, limit).reverse().map(row => this.#pendingContent.get(row.id)?.message ?? hydrateMessage(row));
@@ -171,9 +172,42 @@ export class ConversationDatabase {
     };
   }
   appendMessage({id,sessionId,role,content='',attachments=[],status='complete',now=Date.now()}){ if(!MESSAGE_STATUSES.has(status)) throw new Error(`invalid message status: ${status}`); const next=this.#db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS sequence FROM messages WHERE session_id=?').get(sessionId)?.sequence ?? 1; const attachmentsJson = Array.isArray(attachments) && attachments.length ? JSON.stringify(attachments) : null; this.#db.prepare(`INSERT INTO messages (id,session_id,sequence,role,content,attachments_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`).run(id,sessionId,next,role,content,attachmentsJson,status,now,now); this.touchSession(sessionId,now); this.#upsertSearchMessage(id); return this.getMessage(id); }
-  getMessage(id){ if (this.#pendingContent.has(id)) return { ...this.#pendingContent.get(id).message }; const row = this.#db.prepare(`SELECT id,session_id AS sessionId,sequence,role,content,attachments_json AS attachmentsJson,status,created_at AS createdAt,updated_at AS updatedAt FROM messages WHERE id=?`).get(id) ?? null; return row ? hydrateMessage(row) : null; }
+  getMessage(id){ if (this.#pendingContent.has(id)) return { ...this.#pendingContent.get(id).message }; const row = this.#db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id=?`).get(id); return hydrateMessage(row); }
+  getLatestChatMessage(sessionId, role = null) {
+    const roleFilter = role ? 'role=?' : "role<>'system'";
+    const row = this.#db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE session_id=? AND ${roleFilter} ORDER BY sequence DESC LIMIT 1`)
+      .get(sessionId, ...(role ? [role] : []));
+    return this.#pendingContent.get(row?.id)?.message ?? hydrateMessage(row);
+  }
+  hasPendingRateLimit(sessionId) {
+    return Boolean(this.#db.prepare(`
+      SELECT 1 FROM messages AS paused
+      WHERE paused.rate_limit_json IS NOT NULL AND paused.status='error'
+        AND (paused.session_id=? OR json_extract(paused.rate_limit_json, '$.sourceSessionId')=?)
+        AND NOT EXISTS (
+          SELECT 1 FROM messages AS next
+          WHERE next.session_id=paused.session_id AND next.sequence>paused.sequence AND next.role<>'system'
+        )
+      LIMIT 1
+    `).get(sessionId, sessionId));
+  }
   getLatestStreamingAssistantMessageId(sessionId){ return this.#db.prepare("SELECT id FROM messages WHERE session_id=? AND role='assistant' AND status='streaming' ORDER BY sequence DESC LIMIT 1").get(sessionId)?.id ?? ''; }
-  updateMessage(id,{content,status,now=Date.now()}){ this.flushMessageContent(id); if(status!==undefined&&!MESSAGE_STATUSES.has(status)) throw new Error(`invalid message status: ${status}`); const current=this.getMessage(id); if(!current) throw new Error(`unknown message: ${id}`); this.#db.prepare('UPDATE messages SET content=?,status=?,updated_at=? WHERE id=?').run(content??current.content,status??current.status,now,id); this.touchSession(current.sessionId,now); const nextStatus=status??current.status; if(nextStatus!=='streaming') { this.#activitySequences.delete(id); this.#upsertSearchMessage(id); } return this.getMessage(id); }
+  updateMessage(id, { content, status, rateLimit, now = Date.now() }) {
+    this.flushMessageContent(id);
+    if (status !== undefined && !MESSAGE_STATUSES.has(status)) throw new Error(`invalid message status: ${status}`);
+    const current = this.getMessage(id);
+    if (!current) throw new Error(`unknown message: ${id}`);
+    const nextStatus = status ?? current.status;
+    const notice = rateLimit === undefined ? current.rateLimit : rateLimit;
+    this.#db.prepare('UPDATE messages SET content=?,status=?,rate_limit_json=?,updated_at=? WHERE id=?')
+      .run(content ?? current.content, nextStatus, notice ? JSON.stringify(notice) : null, now, id);
+    this.touchSession(current.sessionId, now);
+    if (nextStatus !== 'streaming') {
+      this.#activitySequences.delete(id);
+      this.#upsertSearchMessage(id);
+    }
+    return this.getMessage(id);
+  }
   appendMessageContent(id, delta, now = Date.now()) {
     let pending = this.#pendingContent.get(id);
     if (pending?.error) throw pending.error;
@@ -309,13 +343,17 @@ function ftsQuery(value){
 
 function hydrateMessage(row) {
   if (!row) return null;
-  const { attachmentsJson, ...rest } = row;
-  if (!attachmentsJson) return rest;
-  try {
-    const parsed = JSON.parse(attachmentsJson);
-    return { ...rest, ...(Array.isArray(parsed) && parsed.length ? { attachments: parsed } : {}) };
-  } catch {
-    return rest;
+  const { attachmentsJson, rateLimitJson, ...message } = row;
+  if (rateLimitJson) {
+    const rateLimit = parseActivity(rateLimitJson);
+    if (typeof rateLimit.message === 'string') message.rateLimit = rateLimit;
   }
+  if (attachmentsJson) {
+    try {
+      const parsed = JSON.parse(attachmentsJson);
+      if (Array.isArray(parsed) && parsed.length) message.attachments = parsed;
+    } catch {}
+  }
+  return message;
 }
 

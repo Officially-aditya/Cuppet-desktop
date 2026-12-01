@@ -3,10 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodexAppServerClient, resolveCodexAppServerCommand } from './codex-app-server.mjs';
 import { parseCodexAccount } from './codex-account.mjs';
+import { codexRateLimitRetryAt } from './provider-plan-usage.mjs';
+import { inspectProviderRateLimit } from './provider-rate-limit.mjs';
 import { providerActivity } from './providers/activity.mjs';
 
 const SAFE_CODEX_CWD = join(tmpdir(), 'cuppet-codex-runtime');
 const MAX_PROMPT_BYTES = 2 * 1024 * 1024;
+const RATE_LIMIT_READ_TIMEOUT_MS = 3_000;
 
 export class CodexSubscriptionProvider {
   #configuration;
@@ -97,6 +100,7 @@ export class CodexSessionRuntime {
       usage: null,
       threadId: null,
       turnId: null,
+      error: null,
       signal: hooks.signal,
       hooks,
       abortListener: null,
@@ -159,15 +163,28 @@ export class CodexSessionRuntime {
         threadId: turn.threadId,
         input: turnInput,
       });
-      turn.turnId = String(record(startedTurn).turn?.id ?? '');
+      const initialTurn = record(record(startedTurn).turn);
+      turn.turnId = String(initialTurn.id ?? '');
       if (!turn.turnId) throw new Error('Codex app-server did not return a turn ID.');
 
-      const finished = await completed.promise;
+      const finished = initialTurn.status === 'failed' ? initialTurn : await completed.promise;
       if (hooks.signal?.aborted || finished.status === 'interrupted') throw abortError();
-      if (finished.status && !['completed', 'complete'].includes(finished.status)) throw new Error(`Codex turn ${finished.status}.`);
+      if (finished.status && !['completed', 'complete'].includes(finished.status)) {
+        const { error: data } = finished;
+        const cause = turn.error && turn.error !== data ? turn.error : undefined;
+        throw Object.assign(new Error(data?.message || cause?.message || `Codex turn ${finished.status}.`, { cause }), { data });
+      }
       return { text: turn.text, toolCalls: [], usage: finished.usage };
     } catch (error) {
       if (hooks.signal?.aborted || turn.cancellation) throw abortError();
+      const rateLimit = inspectProviderRateLimit(error);
+      if (rateLimit && rateLimit.retryAt === null && this.#client === client) {
+        // This client has already verified ChatGPT sign-in. Read the official limits once for this failure.
+        const snapshot = await client.request('account/rateLimits/read', {}, RATE_LIMIT_READ_TIMEOUT_MS).catch(() => null);
+        if (hooks.signal?.aborted || turn.cancellation) throw abortError();
+        const retryAt = codexRateLimitRetryAt(snapshot, { limitId: rateLimit.limitId, model: selection.model });
+        if (retryAt !== null) throw Object.assign(new Error(error.message, { cause: error }), { retryAt });
+      }
       throw error;
     } finally {
       if (turn.abortListener) hooks.signal?.removeEventListener('abort', turn.abortListener);
@@ -224,6 +241,12 @@ export class CodexSessionRuntime {
       const turn = this.#activeTurn;
       if (!turn?.threadId) return;
       const params = record(message.params);
+      if (message.method === 'error' && params.willRetry === false) {
+        if (params.threadId && String(params.threadId) !== turn.threadId) return;
+        if (turn.turnId && params.turnId && String(params.turnId) !== turn.turnId) return;
+        turn.error = params.error;
+        return;
+      }
       if (message.method === 'item/agentMessage/delta') {
         if (turn.threadId && params.threadId && String(params.threadId) !== turn.threadId) return;
         if (turn.turnId && params.turnId && String(params.turnId) !== turn.turnId) return;
@@ -269,7 +292,7 @@ export class CodexSessionRuntime {
           status,
           transport: 'codex-app-server',
         }));
-        turn.completed.resolve({ status, usage: turn.usage ?? legacyUsage });
+        turn.completed.resolve({ status, usage: turn.usage ?? legacyUsage, error: completedTurn.error });
       }
     });
     client.on('exit', ({ code, signal: exitSignal }) => {

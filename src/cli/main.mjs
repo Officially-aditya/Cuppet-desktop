@@ -93,7 +93,10 @@ async function headlessPrompt(flags){
     const result=await service.handle('session.send',{sessionId:selected.sessionId,text:prompt,provider});targetSessionId=result.sessionId;
     const message=await waitForTerminalAssistant(service,targetSessionId);
     if(flags.json===true)console.log(JSON.stringify({sessionId:targetSessionId,sourceSessionId:selected.sourceSessionId??null,forked:selected.forked,message},null,2));
-    else if(message.content)process.stdout.write(`${message.content}\n`);
+    else {
+      if (message.content) process.stdout.write(`${message.content}\n`);
+      if (message.rateLimit) process.stderr.write(`Rate limit reached. ${message.rateLimit.message}\n`);
+    }
     if(message.status==='error')process.exitCode=1;
   }finally{await service.close();}
 }

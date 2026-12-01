@@ -152,6 +152,8 @@ function cloneMessages(messages) {
   return messages.map((message) => Object.freeze({
     role: String(message?.role ?? 'user'),
     content: typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content ?? ''),
+    ...(Array.isArray(message?.imageAttachments) && message.imageAttachments.length
+      ? { imageAttachments: Object.freeze(message.imageAttachments.map(attachment => Object.freeze({ ...attachment }))) } : {}),
   }));
 }
 
@@ -162,6 +164,10 @@ function fingerprintMessages(messages) {
     hash.update('\0');
     hash.update(String(message.content));
     hash.update('\0');
+    for (const attachment of message.imageAttachments ?? []) {
+      hash.update(String(attachment.dataUrl ?? ''));
+      hash.update('\0');
+    }
   }
   return hash.digest('hex');
 }

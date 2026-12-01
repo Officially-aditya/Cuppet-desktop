@@ -321,7 +321,8 @@ function reconcileMessage(current: Message, incoming: Message): Message {
 
 function sameMessage(a: Message, b: Message) {
   return a.status === b.status && a.content === b.content && a.sequence === b.sequence
-    && a.updatedAt === b.updatedAt && sameAttachments(a.attachments, b.attachments);
+    && a.updatedAt === b.updatedAt && sameAttachments(a.attachments, b.attachments)
+    && a.rateLimit?.message === b.rateLimit?.message && a.rateLimit?.retryAt === b.rateLimit?.retryAt;
 }
 
 function sameAttachments(a: Attachment[] | undefined, b: Attachment[] | undefined) {

@@ -450,6 +450,21 @@ export function App() {
     }
   }, [activeSessionId, commands, ensureActiveSession, executeCommand, openSession, projects, provider, running, sessionLoading, showToast]);
 
+  const continueTurn = useCallback(async (sessionId: string, messageId: string) => {
+    if (!provider?.configured || !provider?.credentialConfigured || !provider?.primary?.modelID) {
+      setSettingsSection('platform');
+      setModal('settings');
+      showToast(provider?.requiresChatGPTAuth ? 'Connect ChatGPT before continuing.' : 'Configure a provider before continuing.');
+      return;
+    }
+    try {
+      await window.cuppet.sessions.continue(sessionId, messageId);
+    } catch (error) {
+      showToast(error);
+      void refreshClientSession(sessionId).catch(() => undefined);
+    }
+  }, [provider, showToast]);
+
   const stop = useCallback(async () => {
     if (!activeSessionId || !running.has(activeSessionId)) return;
     try { await window.cuppet.sessions.stop(activeSessionId); }
@@ -604,6 +619,7 @@ export function App() {
         onCloneRepository={() => { setProjectSource('github'); setModal('add-project'); }}
         onConfigureProvider={() => { setSettingsSection('platform'); setModal('settings'); }}
         onSend={send}
+        onContinue={continueTurn}
         onStop={stop}
         onModeChange={changeMode}
         question={question}

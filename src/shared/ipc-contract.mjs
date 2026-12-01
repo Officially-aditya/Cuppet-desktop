@@ -63,6 +63,7 @@ export const IPC_METHODS = {
   'sessions.restore': method('session:restore', [['sessionId', 'id']]),
   'sessions.delete': method('session:delete', [['sessionId', 'id']]),
   'sessions.send': method('session:send', [['sessionId', 'id'], ['text', 'text'], ['attachments?', 'attachments']]),
+  'sessions.continue': method('session:continue', [['sessionId', 'id'], ['messageId', 'id']]),
   'sessions.stop': method('session:stop', [['sessionId', 'id']]),
   'sessions.undoStatus': method('session:undo:status', [['sessionId', 'id']]),
   'sessions.undo': method('session:undo', [['sessionId', 'id']]),

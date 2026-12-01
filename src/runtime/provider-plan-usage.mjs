@@ -59,10 +59,7 @@ export async function readProviderPlanUsage(providerID, options = {}) {
 // https://developers.openai.com/codex/app-server#6-rate-limits-chatgpt
 export function normalizeCodexPlanUsage(value, { planType = null, fetchedAt = Date.now() } = {}) {
   const root = record(value);
-  const snapshots = new Map(Object.entries(record(root.rateLimitsByLimitId)).slice(0, 32));
-  const legacy = record(root.rateLimits);
-  const legacyID = text(legacy.limitId, 160) || 'codex';
-  if (Object.keys(legacy).length && !snapshots.has(legacyID)) snapshots.set(legacyID, legacy);
+  const snapshots = codexLimitSnapshots(root);
   const seen = new Set();
   const limits = [];
   for (const [key, raw] of snapshots) {
@@ -96,6 +93,29 @@ export function normalizeCodexPlanUsage(value, { planType = null, fetchedAt = Da
     fetchedAt,
     message: limits.length ? '' : 'Codex did not report plan limits for this account. Try refreshing later.',
   };
+}
+
+export function codexRateLimitRetryAt(value, { limitId, model, now = Date.now() } = {}) {
+  const snapshots = codexLimitSnapshots(record(value));
+  const selectedModel = text(model, 240).replaceAll('-', '_');
+  const bucket = limitId
+    ? snapshots.get(limitId)
+    : [...snapshots].find(([id, item]) => selectedModel && [id, item?.normalModelSlug]
+        .some(value => text(value, 240).replaceAll('-', '_') === selectedModel))?.[1] ?? snapshots.get('codex');
+  const { primary, secondary, rateLimitReachedType } = record(bucket);
+  if (rateLimitReachedType && rateLimitReachedType !== 'rate_limit_reached') return null;
+  const resets = [normalizeWindow(primary, 'primary'), normalizeWindow(secondary, 'secondary')]
+    .filter(window => window?.usedPercent === 100 && window.resetsAt > now)
+    .map(window => window.resetsAt);
+  return resets.length ? Math.max(...resets) : null;
+}
+
+function codexLimitSnapshots(root) {
+  const snapshots = new Map(Object.entries(record(root.rateLimitsByLimitId)).slice(0, 32));
+  const legacy = record(root.rateLimits);
+  const legacyID = text(legacy.limitId, 160) || 'codex';
+  if (Object.keys(legacy).length && !snapshots.has(legacyID)) snapshots.set(legacyID, legacy);
+  return snapshots;
 }
 
 function normalizeWindow(value, id) {

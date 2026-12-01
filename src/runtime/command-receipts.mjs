@@ -137,6 +137,7 @@ export function commandFingerprint(method, params = {}) {
     ? {
         sessionId: optionalText(source.sessionId),
         text: typeof source.text === 'string' ? source.text : '',
+        ...(source.continueMessageId === undefined ? {} : { continueMessageId: optionalText(source.continueMessageId) }),
         attachments: normalizeAttachments(source.attachments),
         provider: providerIdentity(source.provider),
       }

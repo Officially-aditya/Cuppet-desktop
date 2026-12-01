@@ -48,12 +48,13 @@ type Props = {
   pending?: readonly PendingUserMessage[];
   onInspectDiff: (files: DiffFile[], rawDiff?: string) => void;
   onOpenLightbox: (image: { src: string; name?: string }) => void;
+  onContinue?: (sessionId: string, messageId: string) => Promise<void>;
   onOpenFolder?: () => void;
   onCloneRepository?: () => void;
   onConfigureProvider?: () => void;
 };
 
-export function ChatTranscript({ ref, session, loading = false, project, running, transcript, pending = EMPTY_PENDING, onInspectDiff, onOpenLightbox, onOpenFolder, onCloneRepository, onConfigureProvider }: Props) {
+export function ChatTranscript({ ref, session, loading = false, project, running, transcript, pending = EMPTY_PENDING, onInspectDiff, onOpenLightbox, onContinue, onOpenFolder, onCloneRepository, onConfigureProvider }: Props) {
   const messagesRef = useRef<HTMLDivElement>(null);
   const followerRef = useRef<ScrollFollower | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -106,13 +107,15 @@ export function ChatTranscript({ ref, session, loading = false, project, running
     const previous = previousRun.current;
     if (previous.sessionId === session?.id && previous.running && !running) {
       const last = [...(session?.messages ?? [])].reverse().find((message) => message.role === 'assistant');
-      setCompletion(last?.status === 'error' ? 'Response failed.' : last?.status === 'stopped' ? 'Response stopped.' : 'Response complete.');
+      setCompletion(last?.rateLimit ? 'Response paused by a rate limit.'
+        : last?.status === 'error' ? 'Response failed.' : last?.status === 'stopped' ? 'Response stopped.' : 'Response complete.');
     } else if (previous.sessionId !== session?.id || running) setCompletion('');
     previousRun.current = { sessionId: session?.id, running };
   }, [session?.id, session?.messages, running]);
 
   const messages = session?.messages?.filter((message) => message.role !== 'system') ?? [];
   const lastMessage = messages[messages.length - 1];
+  const resumableId = lastMessage?.rateLimit && lastMessage.status === 'error' && !session?.archivedAt && !session?.deletedAt ? lastMessage.id : null;
   const runningAssistant = running && lastMessage?.role === 'assistant' && lastMessage.status === 'streaming' ? lastMessage : null;
   const stableMessages = runningAssistant ? messages.filter((message) => message.id !== runningAssistant.id) : messages;
   const runningState = runningAssistant ? transcript[runningAssistant.id] : undefined;
@@ -148,6 +151,8 @@ export function ChatTranscript({ ref, session, loading = false, project, running
         ) : stableMessages.map((message, index) => (
           <TranscriptMessage key={message.id} message={message} items={transcript[message.id]?.items}
             deferred={index < stableMessages.length - IMMEDIATE_HISTORY_ITEMS}
+            onContinue={message.id === resumableId ? onContinue : undefined}
+            continueDisabled={message.id === resumableId && (running || pending.length > 0)}
             onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox} projectId={project?.id ?? session?.projectId ?? null} />
         ))}
         {runningAssistant && (
@@ -168,12 +173,14 @@ export function ChatTranscript({ ref, session, loading = false, project, running
   );
 }
 
-const TranscriptMessage = memo(function TranscriptMessage({ message, items, deferred, onInspectDiff, onOpenLightbox, projectId }: {
+const TranscriptMessage = memo(function TranscriptMessage({ message, items, deferred, onInspectDiff, onOpenLightbox, onContinue, continueDisabled, projectId }: {
   message: Session['messages'][number];
   items?: TranscriptItem[];
   deferred: boolean;
   onInspectDiff: Props['onInspectDiff'];
   onOpenLightbox: Props['onOpenLightbox'];
+  onContinue: Props['onContinue'];
+  continueDisabled: boolean;
   projectId: string | null;
 }) {
   const slotRef = useRef<HTMLDivElement>(null);
@@ -189,8 +196,9 @@ const TranscriptMessage = memo(function TranscriptMessage({ message, items, defe
   }, [deferred, visible]);
   // Reuse the element so streaming another turn does not render unchanged history.
   const view = useMemo(() => (
-    <MessageView message={message} items={items} onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox} projectId={projectId} />
-  ), [message, items, onInspectDiff, onOpenLightbox, projectId]);
+    <MessageView message={message} items={items} onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox}
+      onContinue={onContinue} continueDisabled={continueDisabled} projectId={projectId} />
+  ), [message, items, onInspectDiff, onOpenLightbox, onContinue, continueDisabled, projectId]);
   const deferredView = useDeferredValue(visible || !deferred ? view : null, deferred ? null : view);
   return (
     <div ref={slotRef} className="transcript-message-slot">
@@ -212,6 +220,8 @@ function MessageView({
   pendingLabel,
   onInspectDiff,
   onOpenLightbox,
+  onContinue,
+  continueDisabled,
   projectId = null,
 }: {
   message: Session['messages'][number];
@@ -221,6 +231,8 @@ function MessageView({
   pendingLabel?: string;
   onInspectDiff?: (files: DiffFile[], rawDiff?: string) => void;
   onOpenLightbox?: (image: { src: string; name?: string }) => void;
+  onContinue?: Props['onContinue'];
+  continueDisabled?: boolean;
   projectId?: string | null;
 }) {
   const trace = useMemo(() => providedTrace ?? traceForItems(items ?? EMPTY_TRACE), [providedTrace, items]);
@@ -472,7 +484,9 @@ function MessageView({
           </span>
         </div>
       )}
-      {status && <div className={`message-status${message.status === 'error' ? ' error' : ''}`}>{status}</div>}
+      {message.rateLimit
+        ? <RateLimitNotice message={message} onContinue={onContinue} disabled={continueDisabled} />
+        : status && <div className={`message-status${message.status === 'error' ? ' error' : ''}`}>{status}</div>}
       {canCopy && (
         <div className="message-footer-actions message-footer-copy">
           <button
@@ -489,6 +503,62 @@ function MessageView({
         </div>
       )}
     </article>
+  );
+}
+
+function RateLimitNotice({ message, onContinue, disabled = false }: {
+  message: Session['messages'][number];
+  onContinue?: Props['onContinue'];
+  disabled?: boolean;
+}) {
+  const [now, setNow] = useState(Date.now);
+  const [submitting, setSubmitting] = useState(false);
+  const retryAt = message.rateLimit?.retryAt ?? null;
+
+  useEffect(() => {
+    if (!onContinue || retryAt === null) return;
+    let timer: number | undefined;
+    const update = () => {
+      window.clearTimeout(timer);
+      const currentTime = Date.now();
+      setNow(currentTime);
+      if (currentTime < retryAt) timer = window.setTimeout(update, Math.min(retryAt - currentTime, 2_147_483_647));
+    };
+    update();
+    window.addEventListener('focus', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [onContinue, retryAt]);
+
+  const waiting = retryAt !== null && now < retryAt;
+  const availableAt = waiting ? new Date(retryAt) : null;
+  const detailsId = `rate-limit-${message.id}`;
+  const submit = async () => {
+    if (!onContinue || disabled || submitting || (retryAt !== null && Date.now() < retryAt)) return;
+    setSubmitting(true);
+    try { await onContinue(message.sessionId, message.id); }
+    finally { setSubmitting(false); }
+  };
+
+  return (
+    <div className="chat-rate-limit">
+      <div id={detailsId}>
+        <strong>Rate limit reached</strong>
+        {message.rateLimit?.message}
+        {onContinue && availableAt && <> Continue after <time dateTime={availableAt.toISOString()}>
+          {availableAt.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+        </time>.</>}
+        {onContinue && retryAt === null && ' Try again when the provider is ready.'}
+      </div>
+      {onContinue && <button type="button" className="ghost-button" aria-describedby={detailsId}
+        disabled={waiting || disabled || submitting} onClick={() => void submit()}>
+        {submitting ? 'Continuing…' : 'Continue'}
+      </button>}
+    </div>
   );
 }
 

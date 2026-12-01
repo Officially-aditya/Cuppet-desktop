@@ -34,11 +34,13 @@ export type MessageDeltaEvent = {
   /** UTF-16 end offset; the snapshot content length is a compatible resync cursor. */
   seq: number;
 };
+export type RateLimitPause = { message: string; retryAt: number | null };
 export interface RuntimeMessage {
   id: string;
   sessionId: string;
   role: string;
   content: string;
+  rateLimit?: RateLimitPause;
   status?: string;
   sequence?: number;
   createdAt?: number;
@@ -51,7 +53,8 @@ export type MessagePreviewEvent = {
 } & ({ content: string } | { delta: string; seq: number });
 export type RuntimeEvent = PermissionEvent | MessageDeltaEvent | MessagePreviewEvent
   | { type: 'message.created' | 'message.completed'; message: RuntimeMessage }
-  | { type: 'run.started' | 'run.finished'; sessionId: string; messageId: string; projectId?: string | null }
+  | { type: 'run.started'; sessionId: string; messageId: string; projectId?: string | null }
+  | { type: 'run.finished'; sessionId: string; messageId: string; projectId?: string | null; status?: string }
   | { type: 'runtime.activity'; sessionId: string; messageId: string; sequence: number; activity: ProviderActivity };
 
 export type ProviderActivity =

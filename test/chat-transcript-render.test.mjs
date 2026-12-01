@@ -33,6 +33,25 @@ test('history exposes earlier messages while unloaded conversations show a skele
   assert.doesNotMatch(render({ session: { ...session, history: { hasMore: false, beforeSequence: 1 } } }), /Show earlier messages/);
 });
 
+test('only the latest rate-limited response has a Continue button, gated by its reset', () => {
+  const failed = { ...message('a1', 'assistant', 'Partial answer', 'error'), rateLimit: { message: 'Codex paused this turn.', retryAt: Date.now() + 60_000 } };
+  const renderPause = (messages, options = {}) => render({
+    session: { id: 's1', messages }, onContinue: async () => {}, ...options,
+  });
+  const waiting = renderPause([failed]);
+  assert.match(waiting, /Partial answer/);
+  assert.match(waiting, /Rate limit reached/);
+  assert.match(waiting, /<time dateTime=/i);
+  assert.match(waiting, /<button[^>]*aria-describedby="rate-limit-a1"[^>]*disabled[^>]*>Continue<\/button>/);
+  for (const retryAt of [null, Date.now() - 1]) {
+    const html = renderPause([{ ...failed, rateLimit: { ...failed.rateLimit, retryAt } }]);
+    assert.match(html, /<button[^>]*aria-describedby="rate-limit-a1"[^>]*>Continue<\/button>/);
+    assert.doesNotMatch(html, /\bdisabled/);
+  }
+  assert.doesNotMatch(renderPause([failed, message('a2', 'assistant', 'New answer')]), />Continue<\/button>/);
+  assert.doesNotMatch(renderPause([failed], { session: { id: 's1', archivedAt: 1, messages: [failed] } }), />Continue<\/button>/);
+});
+
 test('confirmed and pending prompts show file chips and image previews in history', () => {
   for (const pending of [false, true]) {
     const html = render(pending ? {

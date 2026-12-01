@@ -1,3 +1,5 @@
+import { inspectProviderRateLimit } from './provider-rate-limit.mjs';
+
 const CREDENTIAL_KEYS = new Set([
   'apikey', 'apitoken', 'authorization', 'proxyauthorization', 'authtoken',
   'accesstoken', 'refreshtoken', 'idtoken', 'sessiontoken', 'clientsecret',
@@ -117,7 +119,7 @@ export function redactCredentials(value, context = {}) {
     .replace(/(https?:\/\/)[^\s/@]+(?::[^\s/@]*)?@/gi, '$1[redacted]@');
 }
 
-export function sanitizeProviderError(error, context = {}, seen = new WeakMap()) {
+export function sanitizeProviderError(error, context = {}, seen = new WeakMap(), captureRateLimit = true) {
   if (error && typeof error === 'object' && seen.has(error)) return seen.get(error);
   const result = new Error(redactCredentials(error?.message ?? error, context));
   if (!error || typeof error !== 'object') return result;
@@ -137,7 +139,11 @@ export function sanitizeProviderError(error, context = {}, seen = new WeakMap())
       diagnostic: source.diagnostic ? redactCredentials(source.diagnostic, context) : null,
     });
   }
-  if (error.cause) result.cause = sanitizeProviderError(error.cause, context, seen);
+  if (captureRateLimit) {
+    const rateLimit = inspectProviderRateLimit(error);
+    if (rateLimit) result.providerRateLimit = { retryAt: rateLimit.retryAt };
+  }
+  if (error.cause) result.cause = sanitizeProviderError(error.cause, context, seen, false);
   if (typeof error.stack === 'string') result.stack = redactCredentials(error.stack, context);
   return result;
 }

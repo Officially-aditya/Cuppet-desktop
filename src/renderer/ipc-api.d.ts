@@ -87,6 +87,7 @@ export type CuppetApi = {
     restore: (sessionId: string) => Promise<any>;
     delete: (sessionId: string) => Promise<any>;
     send: (sessionId: string, text: string, attachments?: Types.Attachment[]) => Promise<any>;
+    continue: (sessionId: string, messageId: string) => Promise<any>;
     stop: (sessionId: string) => Promise<any>;
     undoStatus: (sessionId: string) => Promise<any>;
     undo: (sessionId: string) => Promise<any>;

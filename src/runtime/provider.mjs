@@ -1,6 +1,5 @@
 import { providerRequest } from './provider-policy.mjs';
-import { fetchProvider } from './provider-fetch.mjs';
-import { redactCredentials } from './credential-sanitization.mjs';
+import { assertProviderResponse, createProviderResponseError, fetchProvider } from './provider-fetch.mjs';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 
@@ -70,15 +69,13 @@ export class OpenAICompatibleChatProvider {
       signal,
     });
 
-    if (!response.ok) {
-      const detail = await safeResponseText(response, { apiKey: this.#apiKey });
-      throw new Error(`Provider request failed (${response.status})${detail ? `: ${detail}` : ''}`);
-    }
+    await assertProviderResponse(response, { apiKey: this.#apiKey });
 
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('text/event-stream') && response.body) return consumeSseBody(response.body, onDelta, signal, { apiKey: this.#apiKey });
 
     const payload = await response.json();
+    if (payload?.error || payload?.type === 'error') throw createProviderResponseError('Provider request failed', payload.error ?? payload, { apiKey: this.#apiKey });
     const text = completionText(payload);
     const toolCalls = completionToolCalls(payload);
     if (!text && !toolCalls.length) throw new Error('Provider returned an empty assistant response.');
@@ -144,9 +141,7 @@ async function consumeSseEvent(event, onDelta, credentials) {
   let payload;
   try { payload = JSON.parse(data); } catch { throw new Error('Provider returned malformed streaming JSON.'); }
   if (payload?.error || payload?.type === 'error') {
-    const failure = payload.error ?? payload;
-    const detail = typeof failure === 'string' ? failure : failure.message ?? failure.code ?? 'Unknown provider error';
-    throw new Error(`Provider stream failed: ${redactCredentials(detail, credentials).slice(0, 500)}`);
+    throw createProviderResponseError('Provider stream failed', payload.error ?? payload, credentials);
   }
   const choice = payload?.choices?.[0] ?? {};
   const delta = choice?.delta?.content;
@@ -174,7 +169,6 @@ function finalizeStream(text, usage, toolCalls) {
 }
 function completionText(payload) { const content = payload?.choices?.[0]?.message?.content; if (typeof content === 'string') return content; if (Array.isArray(content)) return content.map((part) => typeof part?.text === 'string' ? part.text : '').join(''); return ''; }
 function completionToolCalls(payload) { const calls = payload?.choices?.[0]?.message?.tool_calls; if (!Array.isArray(calls)) return []; return calls.flatMap((call, index) => { const name = typeof call?.function?.name === 'string' ? call.function.name : ''; if (!name) return []; return [{ id: typeof call?.id === 'string' ? call.id : `tool_call_${index}`, name, arguments: typeof call?.function?.arguments === 'string' ? call.function.arguments : '{}' }]; }); }
-async function safeResponseText(response, credentials) { try { const raw = (await response.text()).trim(); if (!raw) return ''; try { const parsed = JSON.parse(raw); return redactCredentials(parsed?.error?.message ?? parsed?.message ?? raw, credentials).slice(0, 500); } catch { return redactCredentials(raw, credentials).slice(0, 500); } } catch { return ''; } }
 function sanitizeHeaders(value) { const source = record(value); return Object.fromEntries(Object.entries(source).flatMap(([key, item]) => typeof item === 'string' && !['authorization','proxy-authorization','cookie','set-cookie'].includes(key.toLowerCase()) ? [[key, item.slice(0, 4000)]] : [])); }
 function sanitizeRequestBody(value) { return structuredClone(record(value)); }
 function abortError() { const error = new Error('Generation stopped'); error.name = 'AbortError'; return error; }
