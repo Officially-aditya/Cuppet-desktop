@@ -16,6 +16,7 @@ on:
 permissions:
   actions: read
   contents: write
+  checks: read
 
 concurrency:
   group: windows-release-${{ github.ref_name }}
@@ -144,7 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in {1..210}; do
-            RUNS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&per_page=100")"
+            RUNS_JSON="$(node scripts/find-release-gate-runs.mjs)"
             ready=true
             for workflow in "CI" "Provider V2 Selected"; do
               count="$(printf '%s' "$RUNS_JSON" | jq --arg workflow "$workflow" '[.workflow_runs[] | select(.name == $workflow and .status == "completed" and .conclusion == "success")] | length')"
