@@ -55,7 +55,7 @@ test('shared ACP provider delegates filesystem and terminal operations through C
 test('provider descriptors use their current official transport entrypoints', () => {
   assert.deepEqual(localCliDescriptor('github-copilot')?.args.slice(0, 2), ['--acp', '--stdio']);
   assert.equal(localCliDescriptor('mistral-vibe')?.command, 'vibe-acp');
-  assert.deepEqual(localCliDescriptor('kiro')?.args, ['acp']);
+  assert.deepEqual(localCliDescriptor('kiro')?.args, ['acp', '--agent-engine=v3']);
   assert.deepEqual(localCliDescriptor('kiro')?.sessionCommandSettings, [{
     id: 'effort',
     label: 'Effort',

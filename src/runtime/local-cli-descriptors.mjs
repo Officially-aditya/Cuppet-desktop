@@ -73,7 +73,7 @@ const DESCRIPTORS = Object.freeze({
     environment: inherited => ({ ...inherited, VIBE_SESSION_LOGGING: '{"enabled":false}', VIBE_SESSION_LOGGING__ENABLED: 'false', VIBE_SESSION_LOGGING__GENERATE_TITLES: 'false' }),
   }),
   kiro: descriptor({
-    id: 'kiro', label: 'Kiro', transport: 'acp', command: 'kiro-cli', args: ['acp'], versionArgs: ['--version'], envOverride: 'CUPPET_KIRO_BIN',
+    id: 'kiro', label: 'Kiro', transport: 'acp', command: 'kiro-cli', args: ['acp', '--agent-engine=v3'], versionArgs: ['--version'], envOverride: 'CUPPET_KIRO_BIN',
     rateLimitNotifications: Object.freeze(['_kiro/error/rate_limit', '_kiro.dev/error/rate_limit']),
     loginHint: 'Run `kiro-cli` in Terminal once and complete sign-in, then retry.',
     cleanupSessions: deleteKiroSessions,

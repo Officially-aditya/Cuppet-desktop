@@ -14,14 +14,14 @@ const usage = {
   addOnCredits: [{ name: 'Purchased credits', used: 2, total: 10 }],
 };
 
-function fixture({ extensions = [method], legacyAvailable = true, lateCommands = false, accountError, legacyReply, cleanupError } = {}) {
+function fixture({ extensions = [method], cliArgs, legacyAvailable = true, lateCommands = false, accountError, legacyReply, cleanupError } = {}) {
   const launches = [];
   const calls = [];
   const closed = [];
   const cleaned = [];
   const sessionStore = new ProviderSessionStore();
   const options = {
-    configuration: { cliCommand: 'kiro-fixture', cliArgs: ['acp', '--agent-engine', 'v3', '--auth-method=cli'], cliEnv: { FIXTURE_TOKEN: 'synthetic-private-key' } },
+    configuration: { cliCommand: 'kiro-fixture', cliArgs, cliEnv: { FIXTURE_TOKEN: 'synthetic-private-key' } },
     sessionStore,
     createKiroClient(launch) {
       const connection = launches.length;
@@ -67,11 +67,12 @@ function fixture({ extensions = [method], legacyAvailable = true, lateCommands =
   return { calls, closed, cleaned, launches, sessionStore, read: () => readProviderPlanUsage('kiro', options) };
 }
 
-test('Kiro plan usage reads the V3 account extension without starting a session', async () => {
+test('Kiro plan usage launches V3 and reads its account extension without starting a session', async () => {
   const f = fixture();
   const report = await f.read();
   assert.equal(report.status, 'available');
   assert.equal(report.planType, 'KIRO FREE');
+  assert.deepEqual(f.launches.map(launch => launch.args), [['acp', '--agent-engine=v3']]);
   assert.deepEqual(f.calls.map(call => call.name), ['initialize', method]);
   assert.deepEqual(f.calls[1].params, {});
   assert.ok(f.calls.every(call => call.timeout > 0 && call.timeout <= 15_000));
@@ -82,11 +83,12 @@ test('Kiro plan usage reads the V3 account extension without starting a session'
 
 test('Kiro falls back to the advertised V2 /usage command when V3 lacks account usage', async () => {
   for (const lateCommands of [false, true]) {
-    const f = fixture({ extensions: ['_kiro/session/delete'], lateCommands });
+    const cliArgs = lateCommands ? ['acp', '--agent-engine', 'v3', '--auth-method=cli'] : undefined;
+    const f = fixture({ extensions: ['_kiro/session/delete'], cliArgs, lateCommands });
     const report = await f.read();
     assert.equal(report.status, 'available');
     assert.deepEqual(f.launches.map(launch => launch.args), [
-      ['acp', '--agent-engine', 'v3', '--auth-method=cli'],
+      cliArgs ?? ['acp', '--agent-engine=v3'],
       ['acp', '--agent-engine=v2'],
     ]);
     assert.deepEqual(f.calls.map(call => call.name), ['initialize', 'initialize', 'session/new', '_kiro.dev/commands/execute']);
@@ -99,7 +101,7 @@ test('Kiro falls back to the advertised V2 /usage command when V3 lacks account 
 });
 
 test('Kiro supports an already selected V2 harness and ignores /usage advertised for another session', async () => {
-  const f = fixture({ extensions: null, legacyAvailable: false });
+  const f = fixture({ cliArgs: ['acp', '--agent-engine=v2'], legacyAvailable: false });
   const report = await f.read();
   assert.equal(report.status, 'unavailable');
   assert.deepEqual(f.calls.map(call => call.name), ['initialize', 'session/new']);

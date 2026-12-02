@@ -91,7 +91,7 @@ export const PROVIDER_PRESETS = Object.freeze({
     ]),
     authType: 'local-cli',
     authLabel: 'Local Kiro CLI',
-    note: 'Uses the official `kiro-cli acp` interface to load models and plan usage from your local Kiro CLI.',
+    note: 'Runs the Kiro V3 agent with your local Kiro CLI sign-in and shows the models and plan usage available to your account.',
   }),
   openai: Object.freeze({
     id: 'openai',
