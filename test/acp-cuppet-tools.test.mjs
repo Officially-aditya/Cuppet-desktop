@@ -5,19 +5,26 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JournaledToolRuntime } from '../src/runtime/journaled-tool-runtime.mjs';
 import { localCliDescriptor } from '../src/runtime/local-cli-descriptors.mjs';
+import { PermissionBroker } from '../src/runtime/permissions.mjs';
 import { AcpProviderAdapter } from '../src/runtime/providers/backends/acp.mjs';
 import { resolveCuppetMcpServerScript } from '../src/runtime/providers/transports/acp/cuppet-mcp-tool-session.mjs';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-acp-mcp-agent.mjs', import.meta.url));
 
-test('ACP session receives Cuppet tools through MCP only when the backend explicitly advertises the bridge', async () => {
-  const descriptor = {
-    ...localCliDescriptor('claude-code'),
-    id: 'mcp-fixture',
-    label: 'MCP Fixture',
-    mcpToolBridge: true,
-  };
-  const provider = new AcpProviderAdapter({ providerID: 'mcp-fixture', cliCommand: process.execPath, cliArgs: [fixture] }, { descriptor });
+test('ACP session receives Cuppet tools when its descriptor enables the bridge', () => assertCuppetToolsAvailable({
+  ...localCliDescriptor('claude-code'),
+  id: 'mcp-fixture',
+  label: 'MCP Fixture',
+  mcpToolBridge: true,
+}));
+
+test('Kiro V3 can use Cuppet read-only tools in Plan mode', { timeout: 5_000 }, () => assertCuppetToolsAvailable(localCliDescriptor('kiro'), {
+  fixtureArgs: ['kiro-v3'],
+  mode: 'plan',
+}));
+
+async function assertCuppetToolsAvailable(descriptor, { fixtureArgs = [], mode = 'build' } = {}) {
+  const provider = new AcpProviderAdapter({ providerID: descriptor.id, cliCommand: process.execPath, cliArgs: [fixture, ...fixtureArgs] }, { descriptor });
   const events = [];
   const runtime = new JournaledToolRuntime({
     journal: null,
@@ -28,7 +35,7 @@ test('ACP session receives Cuppet tools through MCP only when the backend explic
     },
     tst: { configured: false },
     planStore: { toolResult: async () => 'plan-from-cuppet-runtime' },
-    permissions: { authorize: async () => ({ source: 'test' }) },
+    permissions: new PermissionBroker({ interactive: false }),
     questions: null,
   });
   const final = [];
@@ -38,15 +45,16 @@ test('ACP session receives Cuppet tools through MCP only when the backend explic
       messages: [{ role: 'user', content: 'Use the Cuppet plan tool.' }],
       sessionId: 'session-mcp-1',
       projectRoot: tmpdir(),
+      mode,
       onDelta: async (value) => final.push(value),
     });
     assert.deepEqual(final, ['MCP:plan-from-cuppet-runtime']);
     assert.ok(events.some(([kind, value]) => kind === 'tool-created' && value === 'cuppet_plan'));
     assert.ok(events.some(([kind, value]) => kind === 'tool-finished' && value === 'complete'));
   } finally {
-    await runtime.close?.();
+    await runtime.close();
   }
-});
+}
 
 test('packaged MCP bridge prefers the unpacked on-disk entry when resources are available', () => {
   const resources = join(tmpdir(), 'Cuppet.app', 'Contents', 'Resources');

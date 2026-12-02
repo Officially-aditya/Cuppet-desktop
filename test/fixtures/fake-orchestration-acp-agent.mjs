@@ -19,7 +19,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 async function handle(message) {
   if (message.method === 'initialize') return write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
   if (message.method === 'session/new') {
-    const server = message.params?.mcpServers?.find((entry) => entry.name === 'cuppet-runtime');
+    const server = message.params?.mcpServers?.find((entry) => entry.env?.some((variable) => variable.name === 'CUPPET_MCP_BRIDGE_ENDPOINT'));
     if (server) {
       mcpChild = spawn(server.command, server.args, { env: { ...process.env, ...Object.fromEntries((server.env ?? []).map((entry) => [entry.name, entry.value])) }, stdio: ['pipe', 'pipe', 'pipe'] });
       mcp = new McpClient(mcpChild);

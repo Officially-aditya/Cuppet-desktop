@@ -333,6 +333,7 @@ export class ProviderRuntimeManager {
         signal: options.signal,
         executeTool: options.executeTool,
         requestAgentPermission: options.requestAgentPermission,
+        toolSession,
         onSteeringReady: options.onSteeringReady,
         onText: async (rawDelta) => {
           const delta = textStream.push(rawDelta);

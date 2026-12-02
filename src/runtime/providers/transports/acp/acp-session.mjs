@@ -112,7 +112,10 @@ export class AcpSessionRuntime {
       this.#touchActiveTurn();
       const finishCompletionRequest = this.#activeTurn?.completion?.beginRequest?.() ?? (() => {});
       try {
-        return await this.#hostBridge.handle(message);
+        const cuppetMcpTool = turn && message.method === 'session/request_permission' && message.params?.sessionId === turn.sessionId
+          ? turn.hooks.toolSession?.permissionToolName?.(descriptor.mcpPermissionIdentity?.(message.params, this.#initialized))
+          : null;
+        return await this.#hostBridge.handle(message, cuppetMcpTool);
       } finally {
         finishCompletionRequest();
         if (turn) turn.pendingHostRequests -= 1;

@@ -61,6 +61,7 @@ export class AcpProviderAdapter {
         signal: options.signal,
         executeTool: options.executeTool,
         requestAgentPermission: options.requestAgentPermission,
+        toolSession,
         onText: async (rawDelta) => {
           const delta = textStream.push(rawDelta);
           if (delta) await options.onDelta?.(delta);

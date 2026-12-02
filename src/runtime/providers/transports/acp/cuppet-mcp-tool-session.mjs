@@ -14,6 +14,7 @@ const SOURCE_SERVER_SCRIPT = fileURLToPath(new URL('./cuppet-mcp-stdio.mjs', imp
 export class CuppetMcpToolSession {
   #sessionId;
   #backendId;
+  #serverName;
   #server = null;
   #endpoint = '';
   #token = randomBytes(32).toString('hex');
@@ -32,6 +33,8 @@ export class CuppetMcpToolSession {
   constructor({ sessionId, backendId }) {
     this.#sessionId = requiredText(sessionId, 'sessionId');
     this.#backendId = requiredText(backendId, 'backendId');
+    // Kiro permission requests identify an MCP server by name. A unique name avoids collisions with user-configured servers.
+    this.#serverName = this.#backendId === 'kiro' ? `cuppet-runtime-${randomBytes(8).toString('hex')}` : 'cuppet-runtime';
   }
 
   async start() {
@@ -66,7 +69,7 @@ export class CuppetMcpToolSession {
   descriptor() {
     if (!this.#server || !this.#endpoint) throw new Error('Cuppet MCP tool session must be started before creating its descriptor.');
     return {
-      name: 'cuppet-runtime',
+      name: this.#serverName,
       command: process.execPath,
       args: [resolveCuppetMcpServerScript()],
       // Host-only metadata, stripped by normalizeMcpServers before ACP delivery.
@@ -80,6 +83,11 @@ export class CuppetMcpToolSession {
         { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
       ],
     };
+  }
+
+  permissionToolName(identity) {
+    if (identity?.serverName !== this.#serverName || !this.#executeTool || this.#signal?.aborted) return null;
+    return this.#definitions.find(tool => tool.name === identity.toolName)?.name ?? null;
   }
 
   canSteer() { return Boolean(this.#steeringSocket && !this.#steeringSocket.destroyed && this.#executeTool && !this.#signal?.aborted); }

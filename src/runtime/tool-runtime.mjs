@@ -108,6 +108,8 @@ export class ToolRuntime {
           projectRoot: resolvedProjectRoot,
           executeTool,
           requestAgentPermission: async (request) => {
+            // The ACP approval forwards the call to Cuppet, which applies its tool permissions during execution.
+            if (READ_ONLY_TOOLS.has(request?.cuppetMcpTool)) return 'once';
             const resources = agentPermissionResources(request);
             const permission = await this.#permissions.authorize({
               sessionId,

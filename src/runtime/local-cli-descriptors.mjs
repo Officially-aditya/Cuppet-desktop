@@ -74,6 +74,8 @@ const DESCRIPTORS = Object.freeze({
   }),
   kiro: descriptor({
     id: 'kiro', label: 'Kiro', transport: 'acp', command: 'kiro-cli', args: ['acp', '--agent-engine=v3'], versionArgs: ['--version'], envOverride: 'CUPPET_KIRO_BIN',
+    mcpToolBridge: true,
+    mcpPermissionIdentity: kiroMcpPermissionIdentity,
     rateLimitNotifications: Object.freeze(['_kiro/error/rate_limit', '_kiro.dev/error/rate_limit']),
     loginHint: 'Run `kiro-cli` in Terminal once and complete sign-in, then retry.',
     cleanupSessions: deleteKiroSessions,
@@ -106,6 +108,13 @@ const DESCRIPTORS = Object.freeze({
 export function kiroAcpExtensionMethods(initialized) {
   const methods = initialized?.agentCapabilities?._meta?.kiro?.extensionMethods;
   return Array.isArray(methods) ? methods : null;
+}
+
+function kiroMcpPermissionIdentity(params, initialized) {
+  const meta = params?._meta;
+  if (!kiroAcpExtensionMethods(initialized)) return meta?.mcpToolIdentity;
+  const tool = meta?.kiro?.mcpTool;
+  return tool?.version === 1 ? tool.identity : null;
 }
 
 export function localCliDescriptor(value) {

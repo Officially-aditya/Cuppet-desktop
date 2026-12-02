@@ -3,13 +3,25 @@ import { createInterface } from 'node:readline';
 
 const acp = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const write = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const kiroV3 = process.argv[2] === 'kiro-v3';
+const configOptions = kiroV3 ? [{
+  id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'auto',
+  options: [{ value: 'auto', name: 'Auto' }],
+}] : [];
 let mcpChild = null;
 let mcp = null;
 let mcpStderr = '';
+let mcpServerName;
+let finishPermission;
 
 acp.on('line', (line) => {
   if (!line.trim()) return;
   const message = JSON.parse(line);
+  if (message.id === 'kiro-permission' && !message.method) {
+    finishPermission?.(message.result?.outcome?.optionId);
+    finishPermission = null;
+    return;
+  }
   void handle(message).catch((error) => {
     if (Object.prototype.hasOwnProperty.call(message, 'id')) write({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: error.message } });
   });
@@ -17,12 +29,14 @@ acp.on('line', (line) => {
 
 async function handle(message) {
   if (message.method === 'initialize') {
-    write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: {} }, authMethods: [] } });
+    const agentCapabilities = { mcpCapabilities: {}, ...(kiroV3 ? { _meta: { kiro: { extensionMethods: ['_kiro/session/delete'] } } } : {}) };
+    write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: 1, agentCapabilities, authMethods: [] } });
     return;
   }
   if (message.method === 'session/new') {
-    const server = Array.isArray(message.params?.mcpServers) ? message.params.mcpServers.find((item) => item?.name === 'cuppet-runtime') : null;
-    if (!server) throw new Error('Cuppet MCP server was not supplied to session/new');
+    const [server] = message.params?.mcpServers ?? [];
+    if (!server?.name) throw new Error('Cuppet MCP server was not supplied to session/new');
+    mcpServerName = server.name;
     mcpChild = spawn(server.command, server.args ?? [], {
       env: { ...process.env, ...Object.fromEntries((server.env ?? []).map((item) => [item.name, item.value])) },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -41,10 +55,11 @@ async function handle(message) {
     for (const name of ['workspace_edit', 'workspace_write']) {
       if (listed?.tools?.some((tool) => tool.name === name)) throw new Error(`${name} should not be advertised before optimized mutation fallback`);
     }
-    write({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'mcp-session', configOptions: [] } });
+    write({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'mcp-session', configOptions } });
     return;
   }
   if (message.method === 'session/prompt') {
+    if (kiroV3) await checkKiroPermissions();
     const called = await mcp.request('tools/call', { name: 'cuppet_plan', arguments: { action: 'overview' } });
     if (called?.isError) throw new Error(called?.content?.[0]?.text || 'cuppet_plan failed');
     let toolResult = called?.content?.map((item) => item?.text || '').join('') || '';
@@ -56,7 +71,42 @@ async function handle(message) {
     write({ jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5 } } });
     return;
   }
-  if (message.method === 'session/cancel') return;
+  if (kiroV3 && message.method === '_kiro/session/delete') {
+    shutdown();
+    write({ jsonrpc: '2.0', id: message.id, result: {} });
+  }
+}
+
+async function checkKiroPermissions() {
+  if (await requestKiroPermission('cuppet_plan') !== 'allow_once') {
+    throw new Error('Kiro was denied one-time permission to call Cuppet’s read-only plan tool');
+  }
+  for (const [toolName, overrides] of [
+    ['cuppet_plan', { serverName: 'another-server' }],
+    ['cuppet_plan', { sessionId: 'previous-session' }],
+    ['cuppet_plan', { version: 2 }],
+    ['tst_edit_batch', {}],
+    ['cuppet_plan', { choices: ['allow_always', 'reject_once'] }],
+  ]) {
+    const choice = await requestKiroPermission(toolName, overrides);
+    if (choice?.startsWith('allow')) throw new Error(`Unexpected authorization for ${toolName}: ${JSON.stringify(overrides)}`);
+  }
+}
+
+function requestKiroPermission(toolName, { serverName = mcpServerName, sessionId = 'mcp-session', version = 1, choices = ['allow_once', 'reject_once'] } = {}) {
+  const response = new Promise(resolve => { finishPermission = resolve; });
+  write({
+    jsonrpc: '2.0',
+    id: 'kiro-permission',
+    method: 'session/request_permission',
+    params: {
+      sessionId,
+      toolCall: { toolCallId: 'plan-tool-call', title: `@${mcpServerName}/${toolName}`, status: 'pending' },
+      options: choices.map(kind => ({ optionId: kind, name: kind, kind })),
+      _meta: { kiro: { mcpTool: { version, identity: { serverName, toolName }, annotations: { readOnlyHint: true } } } },
+    },
+  });
+  return response;
 }
 
 class JsonLineClient {

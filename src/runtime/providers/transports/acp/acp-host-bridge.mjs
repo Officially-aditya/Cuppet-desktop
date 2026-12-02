@@ -19,7 +19,7 @@ export class AcpHostBridge {
     this.#requestAgentPermission = typeof requestAgentPermission === 'function' ? requestAgentPermission : undefined;
   }
 
-  async handle(message) {
+  async handle(message, cuppetMcpTool = null) {
     const method = String(message?.method ?? '');
     const params = record(message?.params);
     const requestId = message?.id;
@@ -56,7 +56,7 @@ export class AcpHostBridge {
       return {};
     }
     if (method === 'terminal/kill') return {};
-    if (method === 'session/request_permission') return this.#permission(params);
+    if (method === 'session/request_permission') return this.#permission(params, cuppetMcpTool);
     const error = new Error(`Unsupported ACP client request: ${method}`);
     error.rpcCode = -32601;
     throw error;
@@ -74,8 +74,9 @@ export class AcpHostBridge {
     return result;
   }
 
-  async #permission(params) {
+  async #permission(params, cuppetMcpTool) {
     const options = Array.isArray(params.options) ? params.options : [];
+    const offersAllowOnce = options.some(option => option?.kind === 'allow_once' && option.optionId);
     let decision = 'reject';
     try {
       if (typeof this.#requestAgentPermission === 'function') {
@@ -84,6 +85,7 @@ export class AcpHostBridge {
           title: String(params.toolCall?.title ?? 'Agent tool'),
           locations: Array.isArray(params.toolCall?.locations) ? params.toolCall.locations : [],
           rawInput: params.toolCall?.rawInput,
+          ...(cuppetMcpTool && offersAllowOnce ? { cuppetMcpTool } : {}),
         });
       }
     } catch (error) {
