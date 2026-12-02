@@ -79,8 +79,12 @@
     "qrcode": "1.5.4",
     "react": "19.1.1",
     "react-dom": "19.1.1",
+    "tar": "file:build/node-gyp-tar",
     "typescript": "5.9.2",
     "vite": "7.3.7"
+  },
+  "overrides": {
+    "tar": "$tar"
   },
   "engines": {
     "node": ">=22"

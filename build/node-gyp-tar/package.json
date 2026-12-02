@@ -1,0 +1,9 @@
+{
+  "name": "cuppet-node-gyp-tar",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "node-tar": "npm:tar@8.0.5"
+  }
+}
