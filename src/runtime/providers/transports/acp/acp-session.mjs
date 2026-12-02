@@ -44,8 +44,11 @@ export class AcpSessionRuntime {
   #abortHandler = null;
   #session = null;
   #capabilities = null;
+  #openingConfigUpdates = null;
+  #resolveInitialModels = null;
   #state = 'idle';
   #activeTurn = null;
+  #handleTurnNotification = null;
   #normalizer = new AcpActivityNormalizer();
   #inactivityTimeoutMs;
   #cancelGraceMs;
@@ -96,6 +99,10 @@ export class AcpSessionRuntime {
       this.#process.onStderrData((data) => configuration.onAuthenticationOutput(data));
     }
     this.#rpc = new AcpRpcChannel({ processHandle: this.#process, label: descriptor.label, diagnosticError: (line) => descriptor.diagnosticError?.(line, configuration) });
+    this.#rpc.setNotificationHandler(async (message) => {
+      this.#observeConfigUpdate(message);
+      await this.#handleTurnNotification?.(message);
+    });
     this.#rpc.setRequestHandler(async (message) => {
       if (message.method === 'elicitation/create' && configuration.allowInteractiveAuth && typeof configuration.onAuthenticationBrowserRequest === 'function') {
         return configuration.onAuthenticationBrowserRequest(message.params);
@@ -324,7 +331,7 @@ export class AcpSessionRuntime {
       }
       await notifyObserver(hooks.onActivity, activity);
     };
-    this.#rpc.setNotificationHandler(async (message) => {
+    this.#handleTurnNotification = async (message) => {
       const params = record(message.params);
       if (params.sessionId && String(params.sessionId) !== sessionId) return;
       if (this.#descriptor.rateLimitNotifications?.includes(message.method)) {
@@ -354,7 +361,7 @@ export class AcpSessionRuntime {
         return;
       }
       await emit(activity);
-    });
+    };
     const onAbort = () => {
       turn.cancelled = true;
       turn.completion.cancel();
@@ -389,7 +396,7 @@ export class AcpSessionRuntime {
       turn.completion.cancel();
       clearTimeout(turn.activityTimer);
       clearTimeout(turn.terminateTimer);
-      this.#rpc.setNotificationHandler();
+      this.#handleTurnNotification = null;
       this.setHostHandlers();
       this.#activeTurn = null;
       if (this.#state === 'running') this.#state = 'ready';
@@ -465,7 +472,7 @@ export class AcpSessionRuntime {
     const sessionId = text(this.#session?.sessionId);
     if (!sessionId) return;
     const record = this.#ownedSessions.get(sessionId);
-    const canDelete = supportsSessionDelete(this.#initialized) && this.#rpc?.healthy();
+    const canDelete = this.#sessionDeleteMethod(record) && this.#rpc?.healthy();
     const canClose = supportsSessionClose(this.#initialized) && this.#rpc?.healthy();
     this.#session = null;
     if (record) { try { this.#sessionStore.release(record); } catch {} }
@@ -486,12 +493,22 @@ export class AcpSessionRuntime {
     }
   }
 
+  #sessionDeleteMethod(record) {
+    if (supportsSessionDelete(this.#initialized)) return 'session/delete';
+    // A pending record can belong to an older engine using the same CLI binary.
+    if (record && this.#ownedSessions.get(record.sessionId) === record) {
+      return this.#descriptor.sessionDeleteMethod?.(this.#initialized);
+    }
+    return null;
+  }
+
   async #cleanupRecords(records) {
     if (!records.length) return;
     for (const record of records) {
       try {
-        if (supportsSessionDelete(this.#initialized) && this.#rpc?.healthy()) {
-          await this.#rpc.request('session/delete', { sessionId: record.sessionId }, 5_000);
+        const deleteMethod = this.#sessionDeleteMethod(record);
+        if (deleteMethod && this.#rpc?.healthy()) {
+          await this.#rpc.request(deleteMethod, { sessionId: record.sessionId }, 5_000);
         } else if (this.#descriptor.cleanupSessions) {
           if (this.#descriptor.cleanupRequiresProcessExit && this.#rpc?.processSnapshot()?.state === 'stopping') throw new Error('Provider is still writing session files; cleanup deferred.');
           await this.#descriptor.cleanupSessions({ command: this.#command, environment: this.#environment, records: [record] });
@@ -533,8 +550,16 @@ export class AcpSessionRuntime {
       mcpServers: normalizeMcpServers(mcpServers),
       ...(Object.keys(descriptorMeta).length ? { _meta: { ...descriptorMeta } } : {}),
     };
-    this.#session = await this.#rpc.request('session/new', params, this.#startupTimeoutMs);
-    if (!text(this.#session?.sessionId)) throw new Error(`${this.#descriptor.label} ACP did not return a session id.`);
+    const configUpdates = new Map();
+    this.#openingConfigUpdates = configUpdates;
+    try {
+      this.#session = await this.#rpc.request('session/new', params, this.#startupTimeoutMs);
+    } finally {
+      this.#openingConfigUpdates = null;
+    }
+    const sessionId = text(this.#session?.sessionId);
+    if (!sessionId) throw new Error(`${this.#descriptor.label} ACP did not return a session id.`);
+    this.#session = withAcpConfigOptions(this.#session, configUpdates.get(sessionId));
     if (this.#descriptor.sessionPersistence !== false) {
       try {
         const record = this.#sessionStore.track({ providerID: this.#descriptor.id, scope: this.#scope, sessionId: this.#session.sessionId, cwd: this.#projectRoot });
@@ -545,10 +570,49 @@ export class AcpSessionRuntime {
       }
     }
     this.#refreshCapabilities();
+    await this.#waitForInitialModelOptions();
     await this.#refreshCommandSettings();
     this.#refreshCapabilities();
     await this.#applyRequiredSessionSettings();
     await this.#applyConfiguredSettings(selection);
+  }
+
+  #observeConfigUpdate({ method, params }) {
+    if (method !== 'session/update' && method !== 'session/notification') return;
+    const update = params?.update ?? params;
+    const sessionId = text(params?.sessionId);
+    if (!sessionId || update?.sessionUpdate !== 'config_option_update' || !Array.isArray(update.configOptions)) return;
+
+    if (sessionId === text(this.#session?.sessionId)) {
+      this.#session = withAcpConfigOptions(this.#session, update);
+      this.#refreshCapabilities();
+      if (this.#capabilities.models.length) this.#resolveInitialModels?.();
+    } else if (!this.#session && this.#openingConfigUpdates?.size < 32) {
+      // The provider can announce options before replying to session/new.
+      this.#openingConfigUpdates.set(sessionId, update);
+    }
+  }
+
+  async #waitForInitialModelOptions() {
+    const timeoutMs = this.#descriptor.initialModelOptionsTimeoutMs?.(this.#initialized);
+    if (!timeoutMs || this.#capabilities.models.length) return;
+    const { promise, resolve } = Promise.withResolvers();
+    const timer = setTimeout(resolve, Math.min(timeoutMs, this.#startupTimeoutMs));
+    const stopWatching = this.#process.onExit(resolve);
+    this.#resolveInitialModels = resolve;
+    if (!this.#rpc.healthy()) resolve();
+    try {
+      await promise;
+      if (!this.#rpc?.healthy()) {
+        throw providerFailureError(`${this.#descriptor.label} ACP exited before reporting model options.`, {
+          code: 'PROVIDER_PROCESS_EXITED', category: 'process_exited', retryable: true,
+        });
+      }
+    } finally {
+      clearTimeout(timer);
+      stopWatching();
+      this.#resolveInitialModels = null;
+    }
   }
 
   async #applyRequiredSessionSettings() {
@@ -646,6 +710,7 @@ export class AcpSessionRuntime {
   }
 
   async #refreshCommandSettings(currentOverrides = {}) {
+    if (this.#descriptor.supportsSessionCommandSettings?.(this.#initialized) === false) return;
     const sessionId = text(this.#session?.sessionId);
     if (!sessionId) return;
     for (const raw of Array.isArray(this.#descriptor?.sessionCommandSettings) ? this.#descriptor.sessionCommandSettings : []) {

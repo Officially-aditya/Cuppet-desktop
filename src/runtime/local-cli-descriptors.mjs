@@ -78,9 +78,11 @@ const DESCRIPTORS = Object.freeze({
     loginHint: 'Run `kiro-cli` in Terminal once and complete sign-in, then retry.',
     cleanupSessions: deleteKiroSessions,
     cleanupRequiresProcessExit: true,
-    // Kiro currently exposes model selection through the legacy ACP session/set_model
-    // surface and model-dependent reasoning through its command extension. Keep those
-    // extension method names descriptor-owned so shared ACP transport stays identity-free.
+    // V3 can publish the model config after session/new and uses native ACP options.
+    // V2 sends models in session/new and exposes effort through its command extension.
+    initialModelOptionsTimeoutMs: initialized => kiroAcpExtensionMethods(initialized) ? 10_000 : 0,
+    supportsSessionCommandSettings: initialized => !kiroAcpExtensionMethods(initialized),
+    sessionDeleteMethod: initialized => kiroAcpExtensionMethods(initialized)?.includes('_kiro/session/delete') ? '_kiro/session/delete' : null,
     sessionCommandSettings: [
       {
         id: 'effort',
@@ -100,6 +102,11 @@ const DESCRIPTORS = Object.freeze({
     loginHint: 'Complete Google Antigravity sign-in when Cuppet opens the authentication flow, then retry.',
   }),
 });
+
+export function kiroAcpExtensionMethods(initialized) {
+  const methods = initialized?.agentCapabilities?._meta?.kiro?.extensionMethods;
+  return Array.isArray(methods) ? methods : null;
+}
 
 export function localCliDescriptor(value) {
   const item = DESCRIPTORS[String(value ?? '').trim().toLowerCase()];

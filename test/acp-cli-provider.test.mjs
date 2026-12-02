@@ -12,6 +12,7 @@ import { discoverAcpRuntimeCatalog } from '../src/runtime/providers/transports/a
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url));
 const kiroFixture = fileURLToPath(new URL('./fixtures/fake-kiro-acp-agent.mjs', import.meta.url));
+const kiroV3Fixture = fileURLToPath(new URL('./fixtures/fake-kiro-v3-acp-agent.mjs', import.meta.url));
 
 function fixtureHandlers(calls = [], permissions = []) {
   return {
@@ -191,6 +192,47 @@ test('Kiro applies legacy session/set_model before its command-backed reasoning 
 
   const result = await provider.stream([{ role: 'user', content: 'ASSERT_CONFIG' }], { projectRoot: tmpdir() });
   assert.equal(result.text, 'Kiro ready.');
+});
+
+function kiroV3Configuration(scenario) {
+  return {
+    providerID: 'kiro',
+    cliCommand: process.execPath,
+    cliArgs: [kiroV3Fixture, scenario],
+    primary: { providerID: 'kiro', modelID: 'kiro/model-b' },
+    primaryEffort: 'max',
+  };
+}
+
+test('Kiro V3 discovers models from ACP config updates before or after the session response', async () => {
+  for (const scenario of ['early', 'delayed']) {
+    const catalog = await discoverAcpRuntimeCatalog('kiro', { configuration: kiroV3Configuration(scenario), cwd: tmpdir() });
+    assert.deepEqual(catalog.models.map(item => item.id), ['kiro/auto', 'kiro/model-b'], scenario);
+    assert.equal(catalog.defaultModel, 'kiro/auto', scenario);
+    assert.equal(catalog.currentModel, 'kiro/model-b', scenario);
+    assert.equal(catalog.reasoning?.configId, 'effortLevel', scenario);
+    assert.equal(catalog.reasoning?.currentValue, 'high', scenario);
+  }
+});
+
+test('Kiro V3 applies the selected model and effort after its delayed model update', async () => {
+  const provider = new AcpProviderAdapter(kiroV3Configuration('delayed'), { descriptor: localCliDescriptor('kiro') });
+  const result = await provider.stream([{ role: 'user', content: 'Hello Kiro' }], { projectRoot: tmpdir() });
+  assert.equal(result.text, 'Kiro V3 ready.');
+});
+
+test('Kiro V3 ignores config updates for other sessions and completes with no models when the wait expires', async () => {
+  const descriptor = { ...localCliDescriptor('kiro'), initialModelOptionsTimeoutMs: () => 80 };
+  const catalog = await discoverAcpRuntimeCatalog('kiro', { descriptor, configuration: kiroV3Configuration('missing'), cwd: tmpdir() });
+  assert.deepEqual(catalog.models, []);
+  assert.equal(catalog.available, false);
+});
+
+test('Kiro V3 fails discovery if it exits before sending its model options', async () => {
+  const descriptor = { ...localCliDescriptor('kiro'), initialModelOptionsTimeoutMs: () => 2_000 };
+  await assert.rejects(discoverAcpRuntimeCatalog('kiro', {
+    descriptor, configuration: kiroV3Configuration('exit'), cwd: tmpdir(),
+  }), error => error.code === 'PROVIDER_PROCESS_EXITED');
 });
 
 test('shared ACP provider applies advertised model and reasoning effort and surfaces native activity', async () => {

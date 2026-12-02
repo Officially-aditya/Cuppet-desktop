@@ -68,7 +68,9 @@ export function PlanUsagePanel({ providerID, providerLabel }: Props) {
                 ? window.resetsAt <= Date.now()
                   ? 'Reset time passed · awaiting provider update'
                   : `Resets ${formatTime(window.resetsAt)}`
-                : 'Reset time not reported'}</span></div>
+                : window.resetDate
+                  ? `Resets ${formatDate(window.resetDate)}`
+                  : 'Reset time not reported'}</span></div>
             </div>)}
           </div>
           {limit.detail && <p className="plan-usage-credits">{limit.detail}</p>}
@@ -84,6 +86,9 @@ export function PlanUsagePanel({ providerID, providerLabel }: Props) {
 }
 
 function percent(value: number) { return value.toLocaleString(undefined, { maximumFractionDigits: 1 }); }
+function formatDate(value: string) {
+  return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+}
 function formatTime(value: number) {
   return new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 }

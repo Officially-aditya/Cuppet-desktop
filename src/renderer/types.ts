@@ -173,6 +173,7 @@ export type PlanUsageWindow = {
   remainingPercent: number;
   windowDurationMins: number | null;
   resetsAt: number | null;
+  resetDate?: string;
 };
 
 export type ProviderPlanUsage = {

@@ -96,7 +96,7 @@ function registerIpc() {
   handle('health', () => request('health'));
   handle('usage.summary', () => request('usage.summary'));
   handle('usage.plan', (_event, providerID) => {
-    const configuration = providerID === 'github-copilot' ? settings.runtimeValue() : {};
+    const configuration = ['github-copilot', 'kiro'].includes(providerID) ? settings.runtimeValue() : {};
     return readProviderPlanUsage(providerID, {
       resourcesPath: process.resourcesPath,
       configuration: configuration.providerID === providerID ? configuration : {},

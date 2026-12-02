@@ -2,8 +2,13 @@ import { CodexAppServerClient, resolveCodexAppServerCommand } from './codex-app-
 import { parseCodexAccount } from './codex-account.mjs';
 import { redactCredentials } from './credential-sanitization.mjs';
 import { readCopilotPlanUsage } from './provider-plan-usage-readers.mjs';
+import { readKiroPlanUsage } from './kiro-plan-usage.mjs';
 
 const REQUEST_TIMEOUT_MS = 10_000;
+const PLAN_USAGE_READERS = new Map([
+  ['github-copilot', readCopilotPlanUsage],
+  ['kiro', readKiroPlanUsage],
+]);
 
 // Query the provider's account limits. Local token totals cannot measure a plan allowance.
 export async function readProviderPlanUsage(providerID, options = {}) {
@@ -14,7 +19,7 @@ export async function readProviderPlanUsage(providerID, options = {}) {
     createClient = (launch) => new CodexAppServerClient(launch),
   } = options;
   const base = emptyUsage(text(providerID, 120));
-  const reader = new Map([['github-copilot', readCopilotPlanUsage]]).get(base.providerID);
+  const reader = PLAN_USAGE_READERS.get(base.providerID);
   if (typeof reader === 'function') {
     try { return await reader(options); }
     catch (error) {

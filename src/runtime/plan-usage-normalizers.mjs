@@ -84,6 +84,73 @@ export function normalizeAntigravityPlanUsage(value, options = {}) {
   return report('antigravity', limits, options);
 }
 
+export function normalizeKiroPlanUsage(value, options = {}) {
+  const source = record(value);
+  const limits = [];
+  for (const [index, raw] of usageItems(source.usageBreakdowns).entries()) {
+    const item = record(raw);
+    const resource = text(item.resourceType);
+    const limit = kiroCreditLimit({
+      id: 'usage-' + (resource || index),
+      label: text(item.displayName) || (resource === 'CREDIT' ? 'Credits' : resource || 'Plan allowance'),
+      used: item.used,
+      total: item.hasLimit === false ? null : item.limit,
+      percentage: item.hasLimit === false ? null : item.percentage,
+      reset: source.billingCycleReset,
+      credit: resource === 'CREDIT',
+      billing: true,
+    });
+    if (limit && !limits.some(existing => existing.id === limit.id)) limits.push(limit);
+  }
+  for (const [key, label] of [['bonusCredits', 'Bonus credits'], ['addOnCredits', 'Add-on credits']]) {
+    for (const [index, raw] of usageItems(source[key]).entries()) {
+      const item = record(raw);
+      const limit = kiroCreditLimit({
+        id: key + '-' + index, label: text(item.name) || label, used: item.used, total: item.total,
+        credit: true, daysUntilExpiry: item.daysUntilExpiry,
+      });
+      if (limit) limits.push(limit);
+    }
+  }
+  return report('kiro', limits, { ...options, planType: source.planName });
+}
+
+function kiroCreditLimit({ id, label, used, total, percentage, reset, credit, billing, daysUntilExpiry }) {
+  const count = finite(used) && used >= 0 ? used : null;
+  const allowance = finite(total) && total >= 0 ? total : null;
+  const percent = count !== null && allowance > 0 ? count / allowance * 100 : percentage;
+  const windows = [];
+  if (billing && allowance !== 0 && finite(percent)) {
+    const period = window('billing-cycle', 'Billing cycle', percent, null, reset);
+    if (period.resetsAt && /^\d{4}-\d{2}-\d{2}$/.test(reset)) {
+      period.resetDate = reset;
+      period.resetsAt = null;
+    }
+    windows.push(period);
+  }
+  const quantity = allowance === null ? '' : ' of ' + creditAmount(allowance);
+  const detail = count === null ? null : [
+    creditAmount(count) + quantity + (credit ? ' credits' : '') + (billing ? ' used this cycle' : ' used'),
+    expiryDetail(daysUntilExpiry),
+  ].filter(Boolean).join(' · ');
+  const credits = credit && count !== null && allowance !== null
+    ? { unlimited: false, balance: creditAmount(Math.max(0, allowance - count)) }
+    : null;
+  return windows.length || detail ? { id, label, windows, credits, detail } : null;
+}
+
+function expiryDetail(days) {
+  if (!Number.isSafeInteger(days) || days < 0) return '';
+  if (days === 0) return 'Expires today';
+  return 'Expires in ' + days + (days === 1 ? ' day' : ' days');
+}
+
+function creditAmount(value) {
+  return value.toLocaleString(undefined, { maximumFractionDigits: 4 });
+}
+
+function usageItems(value) { return Array.isArray(value) ? value.slice(0, 64) : []; }
+
 export function normalizeCopilotPlanUsage(value, options = {}) {
   const labels = { premium_interactions: 'Premium interactions', chat: 'Chat', completions: 'Completions', ai_credits: 'AI credits' };
   const limits = [];
