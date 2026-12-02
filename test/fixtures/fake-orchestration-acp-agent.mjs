@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 const write = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const expectsNativeWorkerPrompt = process.argv.includes('--native-worker-prompt');
 let mcpChild;
 let mcp;
 let model = 'provider/primary';
@@ -33,10 +34,12 @@ async function handle(message) {
     return write({ jsonrpc: '2.0', id: message.id, result: { configOptions: modelOptions() } });
   }
   if (message.method === 'session/prompt') {
-    const prompt = JSON.stringify(message.params.prompt ?? '');
+    const prompt = (message.params.prompt ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('\n');
     let text;
     if (prompt.includes('Create a concise chat title')) text = 'ACP delegation';
-    else if (prompt.includes('You are a Cuppet subagent')) {
+    else if (prompt.includes('Your assignment:')) {
+      if (!prompt.includes('Original user request:\nUse two workers') || !/Your assignment:\nInspect (?:one|another) area/.test(prompt)) throw new Error('worker assignment missing');
+      if (prompt.includes('You are a Cuppet subagent') === expectsNativeWorkerPrompt) throw new Error('unexpected worker system instructions');
       if (model !== 'provider/secondary') throw new Error(`wrong worker model: ${model}`);
       const listed = await mcp.request('tools/list', {});
       if (listed.tools.some((tool) => tool.name === 'cuppet_delegate')) throw new Error('workers must not delegate');

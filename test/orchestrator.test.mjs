@@ -239,7 +239,9 @@ for (const providerID of ['opencode', 'claude-code', 'github-copilot', 'grok-bui
     const base = providerID === 'antigravity'
       ? antigravityAcpDescriptor({ command: process.execPath, args: [acpFixture], harnessPath: acpFixture })
       : localCliDescriptor(providerID);
-    const descriptor = { ...base, command: process.execPath, args: [acpFixture], prepareEnvironment: undefined, assertProjectAccess: undefined, resolveRuntime: undefined, cleanupSessions: undefined, authentication: undefined, requiredSessionSettings: undefined, sessionCommandSettings: undefined };
+    const args = [acpFixture];
+    if (['claude-code', 'antigravity'].includes(providerID)) args.push('--native-worker-prompt');
+    const descriptor = { ...base, command: process.execPath, args, prepareEnvironment: undefined, assertProjectAccess: undefined, resolveRuntime: undefined, cleanupSessions: undefined, authentication: undefined, requiredSessionSettings: undefined, sessionCommandSettings: undefined };
     const providerFactory = (configuration) => new AcpProviderAdapter(configuration, { descriptor });
     const runtime = new RuntimeService({ databasePath: join(dir, 'db.sqlite3'), dataDir: dir, emit: (event) => events.push(event), providerFactory, tst: { configured: false, status: { configured: false }, close() {} }, backgroundFactory: backgroundStub });
     try {
@@ -259,7 +261,7 @@ test('an ACP coordinator is not treated as stalled while its workers run', async
   const dir = await mkdtemp(join(tmpdir(), 'cuppet-orchestrator-acp-wait-'));
   const events = [];
   const providerID = 'claude-code';
-  const descriptor = { ...localCliDescriptor(providerID), command: process.execPath, args: [acpFixture], cleanupSessions: undefined, environment: (env) => ({ ...env, FAKE_ORCHESTRATION_WORKER_DELAY_MS: '700' }) };
+  const descriptor = { ...localCliDescriptor(providerID), command: process.execPath, args: [acpFixture, '--native-worker-prompt'], cleanupSessions: undefined, environment: (env) => ({ ...env, FAKE_ORCHESTRATION_WORKER_DELAY_MS: '700' }) };
   const providerFactory = (configuration) => new AcpProviderAdapter(configuration, { descriptor });
   const providerRuntimeManager = new ProviderRuntimeManager({ acpRuntimeFactory: ({ descriptor: value, configuration, projectRoot }) => new AcpSessionRuntime({ descriptor: value, configuration, projectRoot, liveness: { inactivityMs: 200, cancelGraceMs: 50 } }), usageRecorder: async () => {} });
   const runtime = new RuntimeService({ databasePath: join(dir, 'db.sqlite3'), dataDir: dir, emit: (event) => events.push(event), providerFactory, providerRuntimeManager, tst: { configured: false, status: { configured: false }, close() {} }, backgroundFactory: backgroundStub });
