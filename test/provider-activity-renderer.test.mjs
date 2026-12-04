@@ -161,6 +161,21 @@ test('context usage persists request estimates, updates after tools, and accepts
   }
 });
 
+test('Kiro usage supersedes the local context estimate and its turn limit notice survives transcript hydration', () => {
+  const messageId = 'kiro-turn';
+  const row = (sequence, activity) => ({ messageId, source: 'provider', sequence, activity });
+  const rows = [
+    row(1, providerActivity('activity.usage', { contextUsage: { usedTokens: 6000, windowTokens: 128_000, estimated: true } })),
+    row(2, providerActivity('activity.usage', { contextUsage: { usedPercent: 2.4 } })),
+    row(3, providerActivity('activity.usage', { contextUsage: { usedPercent: 2.4, windowTokens: 1_000_000 } })),
+    row(4, providerActivity('activity.warning', { code: 'provider_turn_limit', message: 'Kiro reached its model request limit for this turn.' })),
+  ];
+  assert.deepEqual(hydrateTranscript(rows.slice(0, 2))[messageId].contextUsage, { usedPercent: 2.4, sequence: 2 });
+  const state = hydrateTranscript(rows)[messageId];
+  assert.deepEqual(state.contextUsage, { usedPercent: 2.4, windowTokens: 1_000_000, sequence: 3 });
+  assert.deepEqual(state.items.map(item => item.code), ['provider_turn_limit']);
+});
+
 test('canonical provider tool telemetry cannot leak as execution lifecycle', async () => {
   const emitted = [];
   const adapter = {

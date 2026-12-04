@@ -57,13 +57,17 @@ export type RuntimeEvent = PermissionEvent | MessageDeltaEvent | MessagePreviewE
   | { type: 'run.finished'; sessionId: string; messageId: string; projectId?: string | null; status?: string }
   | { type: 'runtime.activity'; sessionId: string; messageId: string; sequence: number; activity: ProviderActivity };
 
+export type ProviderContextUsage =
+  | { usedTokens: number; windowTokens: number; estimated?: boolean }
+  | { usedPercent: number | null; windowTokens?: number };
+
 export type ProviderActivity =
   | { type: 'activity.text.delta' | 'activity.reasoning.delta'; text: string }
   | { type: 'activity.tool.opened' | 'activity.tool.updated'; callId: string; tool: string; argumentsJson?: string; label?: string; details?: string }
   | { type: 'activity.tool.closed'; callId: string; tool: string; status: 'success' | 'error' | 'cancelled'; argumentsJson?: string; details?: string }
   | { type: 'activity.plan.updated'; entries: Array<{ content: string; status: string; priority?: string }> }
   | { type: 'activity.permission.requested' | 'activity.permission.resolved'; requestId?: string }
-  | { type: 'activity.usage'; usage?: Record<string, number>; contextUsage?: { usedTokens: number; windowTokens: number; estimated?: boolean } }
+  | { type: 'activity.usage'; usage?: Record<string, number>; contextUsage?: ProviderContextUsage }
   | { type: 'activity.status' | 'activity.warning' | 'activity.error'; message: string; code?: string };
 
 export interface ProviderMessage { role: string; content: string }

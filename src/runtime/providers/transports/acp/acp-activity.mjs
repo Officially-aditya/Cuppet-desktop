@@ -11,8 +11,12 @@ export class AcpActivityNormalizer {
   normalize(update) {
     const source = record(update);
     const kind = normalizeName(source.sessionUpdate ?? source.type ?? source.kind);
-    if (kind === 'session_info_update' && Object.prototype.hasOwnProperty.call(record(source._meta), 'opencode/retry')) {
-      const retry = record(source._meta['opencode/retry']);
+    if (kind === 'session_info_update') {
+      const meta = record(source._meta);
+      const contextUsage = kiroContextUsage(record(meta.kiro));
+      if (contextUsage) return providerActivity('activity.usage', { contextUsage });
+      if (!Object.prototype.hasOwnProperty.call(meta, 'opencode/retry')) return null;
+      const retry = record(meta['opencode/retry']);
       const attempt = Number(retry.attempt);
       if (!Number.isInteger(attempt) || attempt < 1) return null;
       const error = record(retry.error);
@@ -63,6 +67,21 @@ export class AcpActivityNormalizer {
     this.#toolStates.set(callId, { tool, status, argumentsJson });
     return providerActivity(type, base);
   }
+}
+
+function kiroContextUsage(meta) {
+  if (meta.kind === 'context_usage') {
+    const usedPercent = contextPercent(meta.usagePercentage ?? record(meta.contextUsage).usagePercentage);
+    return usedPercent === null ? null : { usedPercent };
+  }
+  if (meta.kind !== 'turn_completion') return null;
+  const window = record(record(meta.contextBreakdown).window);
+  if (!Number.isSafeInteger(window.sizeTokens) || window.sizeTokens <= 0) return null;
+  return { usedPercent: contextPercent(window.usagePercentage), windowTokens: window.sizeTokens };
+}
+
+function contextPercent(value) {
+  return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function contentText(value) { if (typeof value === 'string') return value; if (Array.isArray(value)) return value.map(contentText).join(''); return typeof value?.text === 'string' ? value.text : ''; }

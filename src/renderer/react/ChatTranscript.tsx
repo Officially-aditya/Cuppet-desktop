@@ -13,12 +13,12 @@ import { copyCodeBlock } from './code-copy';
 import { isProjectFileTarget, openChatLink } from './project-links';
 import { CUPPET_LOGO_URL } from './brand';
 import { AttachmentImage } from './AttachmentImage';
-import { formatWorkedDuration, orderedTranscriptItems, type TranscriptItem, type TranscriptReasoning, type TranscriptState } from './chat-transcript';
+import { formatWorkedDuration, orderedTranscriptItems, type TranscriptItem, type TranscriptReasoning, type TranscriptState, type TranscriptStatus } from './chat-transcript';
 import { classifyTool, compactActivityText, groupTrace, humanToolLabel, parseToolArguments, summarizeTrace, toolActivityLabel, toolCommand, toolExploreFocus, toolLineRange, toolTargets, workGroupTiming, type WorkGroup } from './trace-summary';
 import { readTraceOpen, workWords, writeTraceOpen } from './trace-presentation';
 
 type TraceReasoning = TranscriptReasoning;
-type TraceStatus = { id: string; type: 'status'; text: string; sequence: number };
+type TraceStatus = TranscriptStatus;
 type TraceTool = {
   id: string;
   type: 'tool';
@@ -252,6 +252,7 @@ function MessageView({
   const visibleContent = canExpand && !messageExpanded ? userLines.slice(0, MAX_VISIBLE_USER_LINES).join('\n') : content;
   const hasTrace = assistant && (live || trace.length > 0);
   const traceSummary = useMemo(() => summarizeTrace(trace), [trace]);
+  const turnLimit = trace.find(item => item.type === 'status' && item.code === 'provider_turn_limit');
   const canCopy = !live && message.status !== 'streaming' && Boolean(content.trim());
 
   useEffect(() => {
@@ -487,6 +488,7 @@ function MessageView({
       {message.rateLimit
         ? <RateLimitNotice message={message} onContinue={onContinue} disabled={continueDisabled} />
         : status && <div className={`message-status${message.status === 'error' ? ' error' : ''}`}>{status}</div>}
+      {!traceOpen && turnLimit?.type === 'status' && <div className="message-trace-reasoning" role="status">{turnLimit.text}</div>}
       {canCopy && (
         <div className="message-footer-actions message-footer-copy">
           <button

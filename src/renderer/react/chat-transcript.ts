@@ -1,4 +1,5 @@
 import type { MessageActivity, RuntimeEvent } from '../types';
+import type { ProviderContextUsage } from '../../shared/runtime-contracts';
 
 const MAX_ITEMS_PER_MESSAGE = 120;
 
@@ -25,9 +26,9 @@ export type TranscriptTool = {
   completedAt?: number;
 };
 
-export type TranscriptStatus = { id: string; type: 'status'; text: string; sequence: number };
+export type TranscriptStatus = { id: string; type: 'status'; text: string; sequence: number; code?: string };
 export type TranscriptItem = TranscriptReasoning | TranscriptTool | TranscriptStatus;
-export type ContextUsage = { usedTokens: number; windowTokens: number; sequence: number; estimated?: boolean };
+export type ContextUsage = ProviderContextUsage & { sequence: number };
 export type TranscriptMessageState = { items: TranscriptItem[]; preview: string; content?: string; completedAt?: number; contextUsage?: ContextUsage };
 export type TranscriptState = Record<string, TranscriptMessageState>;
 
@@ -147,26 +148,25 @@ export function reduceTranscriptEvent(state: TranscriptState, event: RuntimeEven
     });
   }
 
-  if (event.source === 'provider' && activityType === 'activity.warning' && activity.code === 'provider_retry') {
+  if (event.source === 'provider' && activityType === 'activity.warning'
+    && (activity.code === 'provider_retry' || activity.code === 'provider_turn_limit')) {
     const message = text(activity.message);
     if (!message) return state;
     return updateMessageState(state, messageId, (current) => {
       const resolvedSequence = sequence ?? nextSequence(current.items);
       const id = `status-${resolvedSequence}`;
       if (current.items.some((item) => item.id === id)) return current;
-      return { ...current, items: boundItems([...current.items, { id, type: 'status', text: message, sequence: resolvedSequence }]) };
+      return { ...current, items: boundItems([...current.items, { id, type: 'status', text: message, sequence: resolvedSequence, code: activity.code }]) };
     });
   }
 
   if (event.source === 'provider' && activityType === 'activity.usage') {
-    const usage = record(activity.contextUsage);
-    const usedTokens = usage.usedTokens;
-    const windowTokens = usage.windowTokens;
-    if (!Number.isFinite(usedTokens) || usedTokens < 0 || !Number.isFinite(windowTokens) || windowTokens <= 0) return state;
+    const usage = contextUsageReading(activity.contextUsage);
+    if (!usage) return state;
     return updateMessageState(state, messageId, (current) => {
       const usageSequence = sequence ?? (current.contextUsage?.sequence ?? -1) + 1;
       if (current.contextUsage && usageSequence < current.contextUsage.sequence) return current;
-      return { ...current, contextUsage: { usedTokens, windowTokens, sequence: usageSequence, ...(usage.estimated === true ? { estimated: true } : {}) } };
+      return { ...current, contextUsage: { ...usage, sequence: usageSequence } };
     });
   }
 
@@ -191,6 +191,18 @@ export function reduceTranscriptEvent(state: TranscriptState, event: RuntimeEven
   }
 
   return state;
+}
+
+function contextUsageReading(value: unknown): ProviderContextUsage | null {
+  const { usedTokens, windowTokens, usedPercent, estimated } = record(value);
+  const hasWindow = Number.isFinite(windowTokens) && windowTokens > 0;
+  if (hasWindow && Number.isFinite(usedTokens) && usedTokens >= 0) {
+    return { usedTokens, windowTokens, ...(estimated === true ? { estimated: true } : {}) };
+  }
+  if (Number.isFinite(usedPercent) && usedPercent >= 0) {
+    return { usedPercent, ...(hasWindow ? { windowTokens } : {}) };
+  }
+  return hasWindow && usedPercent === null ? { usedPercent, windowTokens } : null;
 }
 
 export function orderedTranscriptItems(items: TranscriptItem[] = []) {

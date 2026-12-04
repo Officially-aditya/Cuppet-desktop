@@ -85,6 +85,7 @@ const DESCRIPTORS = Object.freeze({
     initialModelOptionsTimeoutMs: initialized => kiroAcpExtensionMethods(initialized) ? 10_000 : 0,
     supportsSessionCommandSettings: initialized => !kiroAcpExtensionMethods(initialized),
     sessionDeleteMethod: initialized => kiroAcpExtensionMethods(initialized)?.includes('_kiro/session/delete') ? '_kiro/session/delete' : null,
+    promptMeta: initialized => kiroAcpExtensionMethods(initialized) ? { kiro: { contextBreakdown: 'summary' } } : null,
     sessionCommandSettings: [
       {
         id: 'effort',

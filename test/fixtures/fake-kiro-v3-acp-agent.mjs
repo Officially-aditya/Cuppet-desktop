@@ -25,7 +25,11 @@ function configOptions() {
 }
 
 function publishConfig(id = sessionId) {
-  write({ method: 'session/update', params: { sessionId: id, update: { sessionUpdate: 'config_option_update', configOptions: configOptions() } } });
+  publishUpdate({ sessionUpdate: 'config_option_update', configOptions: configOptions() }, id);
+}
+
+function publishUpdate(update, id = sessionId) {
+  write({ method: 'session/update', params: { sessionId: id, update } });
 }
 
 lines.on('line', (line) => {
@@ -36,7 +40,7 @@ lines.on('line', (line) => {
       break;
     case 'session/new':
       publishConfig('unrelated-session');
-      if (scenario === 'early') publishConfig();
+      if (scenario === 'early' || scenario === 'turn-limit') publishConfig();
       write({ id, result: { sessionId, configOptions: [] } });
       if (scenario === 'delayed') setTimeout(publishConfig, 40);
       if (scenario === 'exit') setTimeout(() => process.exit(7), 10);
@@ -56,8 +60,17 @@ lines.on('line', (line) => {
         write({ id, error: { code: -32000, message: 'Kiro model or effort selection was not applied before the prompt' } });
         break;
       }
-      write({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Kiro V3 ready.' } } } });
-      write({ id, result: { stopReason: 'end_turn' } });
+      publishUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Kiro V3 ready.' } });
+      if (scenario === 'turn-limit') {
+        publishUpdate({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'context_usage', usagePercentage: 2.4 } } });
+        if (params._meta?.kiro?.contextBreakdown === 'summary') {
+          publishUpdate({
+            sessionUpdate: 'session_info_update',
+            _meta: { kiro: { kind: 'turn_completion', contextBreakdown: { window: { sizeTokens: 1_000_000, usagePercentage: 2.4 } } } },
+          });
+        }
+      }
+      write({ id, result: { stopReason: scenario === 'turn-limit' ? 'max_turn_requests' : 'end_turn' } });
       break;
     case '_kiro/session/delete':
       if (params.sessionId !== sessionId) write({ id, error: { code: -32602, message: 'wrong session to delete' } });

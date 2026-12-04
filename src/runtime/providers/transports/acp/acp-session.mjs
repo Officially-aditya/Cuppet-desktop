@@ -376,7 +376,7 @@ export class AcpSessionRuntime {
     try {
       const prompt = await Promise.race([this.#rpc.request(
         'session/prompt',
-        sessionPromptParams(this.#descriptor, sessionId, input.messages ?? [], this.#initialized?.agentCapabilities?.promptCapabilities),
+        sessionPromptParams(this.#descriptor, sessionId, input.messages ?? [], this.#initialized),
         PROMPT_TIMEOUT_MS,
       ), promptFailure]);
       if (turn.stalled) throw stalledError(this.#descriptor);
@@ -384,7 +384,14 @@ export class AcpSessionRuntime {
       await Promise.race([turn.completion.afterPrompt(prompt), promptFailure]);
       if (turn.stalled) throw stalledError(this.#descriptor);
       if (signal?.aborted || turn.cancelled) throw abortError();
-      return { text: output, toolCalls: [], usage: normalizeUsage(prompt?.usage ?? prompt?._meta?.usage), stopReason: text(prompt?.stopReason) || null };
+      const stopReason = text(prompt?.stopReason) || null;
+      if (stopReason === 'max_turn_requests') {
+        await emit(providerActivity('activity.warning', {
+          code: 'provider_turn_limit',
+          message: `${this.#descriptor.label} reached its model request limit for this turn. Send a follow-up to continue.`,
+        }));
+      }
+      return { text: output, toolCalls: [], usage: normalizeUsage(prompt?.usage ?? prompt?._meta?.usage), stopReason };
     } catch (error) {
       if (signal?.aborted || turn.cancelled || error?.name === 'AbortError') throw abortError();
       if (terminalFailure) {
@@ -867,9 +874,9 @@ function normalizeSessionSelection(selection) {
     effort: text(source.effort) || null,
   };
 }
-function sessionPromptParams(descriptor, sessionId, messages, capabilities) {
+function sessionPromptParams(descriptor, sessionId, messages, initialized) {
   const content = [{ type: 'text', text: serializeConversation(messages) }];
-  if (capabilities?.image === true) {
+  if (initialized?.agentCapabilities?.promptCapabilities?.image === true) {
     for (const message of Array.isArray(messages) ? messages : []) {
       if (message?.role !== 'user' || !Array.isArray(message.imageAttachments)) continue;
       for (const attachment of message.imageAttachments) {
@@ -879,7 +886,8 @@ function sessionPromptParams(descriptor, sessionId, messages, capabilities) {
     }
   }
   const parameter = descriptor?.promptParameter === 'content' ? 'content' : 'prompt';
-  return { sessionId, [parameter]: content };
+  const meta = descriptor?.promptMeta?.(initialized);
+  return { sessionId, [parameter]: content, ...(meta ? { _meta: meta } : {}) };
 }
 function serializeConversation(messages) { const value=(Array.isArray(messages)?messages:[]).map((m)=>`[${String(m?.role??'user').toUpperCase()}]\n${typeof m?.content==='string'?m.content:JSON.stringify(m?.content??'')}`).join('\n\n'); const bytes=Buffer.from(value,'utf8'); return bytes.length<=MAX_PROMPT_BYTES?value:`${bytes.subarray(bytes.length-MAX_PROMPT_BYTES).toString('utf8')}\n\n[Earlier compiled context truncated by Cuppet before ACP transport.]`; }
 function normalizeUsage(value){const s=record(value); if(!Object.keys(s).length)return null; const n=(v)=>Number.isFinite(Number(v))?Number(v):0; return {inputTokens:n(s.inputTokens??s.input_tokens),outputTokens:n(s.outputTokens??s.output_tokens),totalTokens:n(s.totalTokens??s.total_tokens),cachedInputTokens:n(s.cachedInputTokens??s.cached_input_tokens??s.cachedReadTokens),reasoningTokens:n(s.reasoningTokens??s.reasoning_tokens)};}

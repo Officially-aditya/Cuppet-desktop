@@ -221,6 +221,22 @@ test('Kiro V3 applies the selected model and effort after its delayed model upda
   assert.equal(result.text, 'Kiro V3 ready.');
 });
 
+test('Kiro V3 reports the actual context window and preserves a response stopped by the model request limit', async () => {
+  const provider = new AcpProviderAdapter(kiroV3Configuration('turn-limit'));
+  const activities = [];
+  const result = await provider.stream([{ role: 'user', content: 'Hello Kiro' }], {
+    projectRoot: tmpdir(),
+    onActivity: activity => activities.push(activity),
+  });
+  assert.equal(result.text, 'Kiro V3 ready.');
+  assert.equal(result.stopReason, 'max_turn_requests');
+  assert.deepEqual(activities.filter(item => item.type === 'activity.usage').map(item => item.contextUsage), [
+    { usedPercent: 2.4 },
+    { usedPercent: 2.4, windowTokens: 1_000_000 },
+  ]);
+  assert.equal(activities.filter(item => item.code === 'provider_turn_limit').length, 1);
+});
+
 test('Kiro V3 ignores config updates for other sessions and completes with no models when the wait expires', async () => {
   const descriptor = { ...localCliDescriptor('kiro'), initialModelOptionsTimeoutMs: () => 80 };
   const catalog = await discoverAcpRuntimeCatalog('kiro', { descriptor, configuration: kiroV3Configuration('missing'), cwd: tmpdir() });
