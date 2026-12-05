@@ -32,6 +32,23 @@ function publishUpdate(update, id = sessionId) {
   write({ method: 'session/update', params: { sessionId: id, update } });
 }
 
+function publishSubagentAndCompaction() {
+  const agentSubtaskId = 'context-worker';
+  const toolCallId = 'context-search';
+  publishUpdate({ sessionUpdate: 'tool_call', toolCallId, title: 'Sub-agent: context-gatherer', status: 'in_progress',
+    _meta: { kiro: { kind: 'agent-subtask', agentSubtaskId } } });
+  publishUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Child thinking' }, _meta: { kiro: { agentSubtaskId } } });
+  for (const text of ['<', 'result>Child output</result>']) {
+    publishUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text }, _meta: { kiro: { agentSubtaskId } } });
+  }
+  publishUpdate({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'summarization_started', agentSubtaskId } } });
+  publishUpdate({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput: 'Search findings.' });
+  publishUpdate({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'summarization_started' } } }, 'unrelated-session');
+  publishUpdate({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'summarization_started' } } });
+  publishUpdate({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'summarization_completed', conversationSummary: 'Internal checkpoint.' } } });
+  publishUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Parent thinking' } });
+}
+
 lines.on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
   switch (method) {
@@ -40,7 +57,7 @@ lines.on('line', (line) => {
       break;
     case 'session/new':
       publishConfig('unrelated-session');
-      if (scenario === 'early' || scenario === 'turn-limit') publishConfig();
+      if (['early', 'turn-limit', 'compaction'].includes(scenario)) publishConfig();
       write({ id, result: { sessionId, configOptions: [] } });
       if (scenario === 'delayed') setTimeout(publishConfig, 40);
       if (scenario === 'exit') setTimeout(() => process.exit(7), 10);
@@ -60,6 +77,7 @@ lines.on('line', (line) => {
         write({ id, error: { code: -32000, message: 'Kiro model or effort selection was not applied before the prompt' } });
         break;
       }
+      if (scenario === 'compaction') publishSubagentAndCompaction();
       publishUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Kiro V3 ready.' } });
       if (scenario === 'turn-limit') {
         publishUpdate({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'context_usage', usagePercentage: 2.4 } } });

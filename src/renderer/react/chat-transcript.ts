@@ -29,7 +29,15 @@ export type TranscriptTool = {
 export type TranscriptStatus = { id: string; type: 'status'; text: string; sequence: number; code?: string };
 export type TranscriptItem = TranscriptReasoning | TranscriptTool | TranscriptStatus;
 export type ContextUsage = ProviderContextUsage & { sequence: number };
-export type TranscriptMessageState = { items: TranscriptItem[]; preview: string; content?: string; completedAt?: number; contextUsage?: ContextUsage };
+export type ContextCompaction = { text: string; pending: boolean; sequence: number };
+export type TranscriptMessageState = {
+  items: TranscriptItem[];
+  preview: string;
+  content?: string;
+  completedAt?: number;
+  contextUsage?: ContextUsage;
+  compaction?: ContextCompaction;
+};
 export type TranscriptState = Record<string, TranscriptMessageState>;
 
 export function hydrateTranscript(rows: MessageActivity[] = []): TranscriptState {
@@ -77,6 +85,8 @@ export function mergeTranscriptState(live: TranscriptState, durable: TranscriptS
     const contextUsage = liveUsage && (!durableUsage || liveUsage.sequence >= durableUsage.sequence)
       ? mergeContextUsage(durableUsage, liveUsage)
       : durableUsage && mergeContextUsage(liveUsage, durableUsage);
+    const compaction = (persisted.compaction?.sequence ?? -1) > (current.compaction?.sequence ?? -1)
+      ? persisted.compaction : current.compaction;
     next[messageId] = {
       ...current,
       items: current.completedAt
@@ -84,6 +94,7 @@ export function mergeTranscriptState(live: TranscriptState, durable: TranscriptS
         : boundItems(orderedTranscriptItems([...byId.values()])),
       preview: current.preview,
       ...(contextUsage ? { contextUsage } : {}),
+      ...(compaction ? { compaction } : {}),
     };
   }
   return next;
@@ -163,6 +174,18 @@ export function reduceTranscriptEvent(state: TranscriptState, event: RuntimeEven
     });
   }
 
+  if (event.source === 'provider' && activityType === 'activity.status'
+    && (activity.code === 'context_compaction_started' || activity.code === 'context_compaction_finished')) {
+    const message = text(activity.message);
+    if (!message) return state;
+    return updateMessageState(state, messageId, (current) => {
+      const previousSequence = current.compaction?.sequence ?? -1;
+      const nextSequence = sequence ?? previousSequence + 1;
+      if (nextSequence <= previousSequence) return current;
+      return { ...current, compaction: { text: message, pending: activity.code === 'context_compaction_started', sequence: nextSequence } };
+    });
+  }
+
   if (event.source === 'provider' && activityType === 'activity.usage') {
     const usage = contextUsageReading(activity.contextUsage);
     if (!usage) return state;
@@ -175,8 +198,13 @@ export function reduceTranscriptEvent(state: TranscriptState, event: RuntimeEven
   }
 
   if (event.source === 'provider' && activityType === 'activity.reasoning.delta') {
-    const segment = typeof activity.text === 'string' ? activity.text : '';
+    let segment = typeof activity.text === 'string' ? activity.text : '';
     if (!segment) return state;
+    if (activity.kind === 'commentary' && segment.includes('<relevant_file_ranking>')) {
+      // Older Kiro chats stored context-gatherer results as parent commentary.
+      segment = segment.replace(/<result>\s*<answer>[\s\S]*?<\/answer>\s*<search_summary>[\s\S]*?<\/search_summary>\s*<relevant_files>[\s\S]*?<\/relevant_file_ranking>\s*<\/result>/g, '');
+      if (!segment.trim()) return state;
+    }
     return updateMessageState(state, messageId, (current) => {
       const items = appendReasoning(current.items, segment, sequence, {
         startedAt: Number(activity.startedAt) || createdAt,

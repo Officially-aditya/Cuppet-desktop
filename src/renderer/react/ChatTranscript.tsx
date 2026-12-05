@@ -13,7 +13,7 @@ import { copyCodeBlock } from './code-copy';
 import { isProjectFileTarget, openChatLink } from './project-links';
 import { CUPPET_LOGO_URL } from './brand';
 import { AttachmentImage } from './AttachmentImage';
-import { formatWorkedDuration, orderedTranscriptItems, type TranscriptItem, type TranscriptReasoning, type TranscriptState, type TranscriptStatus } from './chat-transcript';
+import { formatWorkedDuration, orderedTranscriptItems, type ContextCompaction, type TranscriptItem, type TranscriptReasoning, type TranscriptState, type TranscriptStatus } from './chat-transcript';
 import { classifyTool, compactActivityText, groupTrace, humanToolLabel, parseToolArguments, summarizeTrace, toolActivityLabel, toolCommand, toolExploreFocus, toolLineRange, toolTargets, workGroupTiming, type WorkGroup } from './trace-summary';
 import { readTraceOpen, workWords, writeTraceOpen } from './trace-presentation';
 
@@ -149,7 +149,7 @@ export function ChatTranscript({ ref, session, loading = false, project, running
             </div>}
           </div>
         ) : stableMessages.map((message, index) => (
-          <TranscriptMessage key={message.id} message={message} items={transcript[message.id]?.items}
+          <TranscriptMessage key={message.id} message={message} items={transcript[message.id]?.items} compaction={transcript[message.id]?.compaction}
             deferred={index < stableMessages.length - IMMEDIATE_HISTORY_ITEMS}
             onContinue={message.id === resumableId ? onContinue : undefined}
             continueDisabled={message.id === resumableId && (running || pending.length > 0)}
@@ -157,7 +157,7 @@ export function ChatTranscript({ ref, session, loading = false, project, running
         ))}
         {runningAssistant && (
           <MessageView key={runningAssistant.id} message={{ ...runningAssistant, content: runningPreview || runningState?.content || runningAssistant.content }}
-            items={runningTrace} live onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox} projectId={project?.id ?? session?.projectId ?? null} />
+            items={runningTrace} compaction={runningState?.compaction} live onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox} projectId={project?.id ?? session?.projectId ?? null} />
         )}
         {running && !runningAssistant && <div className="message-run-status" key={lastMessage?.id ?? session?.id}>
           <WorkDuration id={lastMessage?.id ?? session?.id ?? 'pending'} active startedAt={Number(lastMessage?.createdAt) || undefined} />
@@ -173,9 +173,10 @@ export function ChatTranscript({ ref, session, loading = false, project, running
   );
 }
 
-const TranscriptMessage = memo(function TranscriptMessage({ message, items, deferred, onInspectDiff, onOpenLightbox, onContinue, continueDisabled, projectId }: {
+const TranscriptMessage = memo(function TranscriptMessage({ message, items, compaction, deferred, onInspectDiff, onOpenLightbox, onContinue, continueDisabled, projectId }: {
   message: Session['messages'][number];
   items?: TranscriptItem[];
+  compaction?: ContextCompaction;
   deferred: boolean;
   onInspectDiff: Props['onInspectDiff'];
   onOpenLightbox: Props['onOpenLightbox'];
@@ -196,9 +197,9 @@ const TranscriptMessage = memo(function TranscriptMessage({ message, items, defe
   }, [deferred, visible]);
   // Reuse the element so streaming another turn does not render unchanged history.
   const view = useMemo(() => (
-    <MessageView message={message} items={items} onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox}
+    <MessageView message={message} items={items} compaction={compaction} onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox}
       onContinue={onContinue} continueDisabled={continueDisabled} projectId={projectId} />
-  ), [message, items, onInspectDiff, onOpenLightbox, onContinue, continueDisabled, projectId]);
+  ), [message, items, compaction, onInspectDiff, onOpenLightbox, onContinue, continueDisabled, projectId]);
   const deferredView = useDeferredValue(visible || !deferred ? view : null, deferred ? null : view);
   return (
     <div ref={slotRef} className="transcript-message-slot">
@@ -216,6 +217,7 @@ function MessageView({
   message,
   trace: providedTrace,
   items,
+  compaction,
   live = false,
   pendingLabel,
   onInspectDiff,
@@ -227,6 +229,7 @@ function MessageView({
   message: Session['messages'][number];
   trace?: TraceItem[];
   items?: TranscriptItem[];
+  compaction?: ContextCompaction;
   live?: boolean;
   pendingLabel?: string;
   onInspectDiff?: (files: DiffFile[], rawDiff?: string) => void;
@@ -394,6 +397,9 @@ function MessageView({
         {pendingLabel && <span className="message-pending-label" role="status">{pendingLabel}</span>}
       </div>
       {hasTrace && traceOpen && <TraceView trace={trace} messageId={message.id} live={live} startedAt={startedAtRef.current} completedAt={Number(message.updatedAt) || completedAt} onInspectDiff={onInspectDiff} projectId={projectId} />}
+      {compaction && (live || !compaction.pending) && (
+        <div className="message-trace-reasoning" role="status">{compaction.text}</div>
+      )}
       {assistant ? (
         content ? (
           <MarkdownContent

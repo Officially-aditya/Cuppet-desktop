@@ -237,6 +237,27 @@ test('Kiro V3 reports the actual context window and preserves a response stopped
   assert.equal(activities.filter(item => item.code === 'provider_turn_limit').length, 1);
 });
 
+test('Kiro V3 keeps child streams out of the answer and reports parent compaction as status', async () => {
+  const provider = new AcpProviderAdapter(kiroV3Configuration('compaction'));
+  const activities = [];
+  let streamed = '';
+  const result = await provider.stream([{ role: 'user', content: 'Explore the project' }], {
+    projectRoot: tmpdir(),
+    onDelta: delta => { streamed += delta; },
+    onActivity: activity => activities.push(activity),
+  });
+  assert.equal(result.text, 'Kiro V3 ready.');
+  assert.equal(streamed, result.text);
+  assert.deepEqual(activities.filter(item => item.type === 'activity.reasoning.delta').map(item => item.text), ['Parent thinking']);
+  assert.deepEqual(activities.filter(item => item.type === 'activity.status'), [
+    { type: 'activity.status', code: 'context_compaction_started', message: 'Compacting context…' },
+    { type: 'activity.status', code: 'context_compaction_finished', message: 'Context compacted' },
+  ]);
+  const child = activities.find(item => item.type === 'activity.tool.closed' && item.callId === 'context-search');
+  assert.equal(child?.tool, 'Sub-agent: context-gatherer');
+  assert.equal(child?.details, 'Search findings.');
+});
+
 test('Kiro V3 ignores config updates for other sessions and completes with no models when the wait expires', async () => {
   const descriptor = { ...localCliDescriptor('kiro'), initialModelOptionsTimeoutMs: () => 80 };
   const catalog = await discoverAcpRuntimeCatalog('kiro', { descriptor, configuration: kiroV3Configuration('missing'), cwd: tmpdir() });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { workWords } from '../src/renderer/react/trace-presentation.ts';
-import { reduceTranscriptEvent } from '../src/renderer/react/chat-transcript.ts';
+import { hydrateTranscript, mergeTranscriptState, reduceTranscriptEvent } from '../src/renderer/react/chat-transcript.ts';
 import { AcpActivityNormalizer } from '../src/runtime/providers/transports/acp/acp-activity.mjs';
 import { loadModule } from './helpers/load-tsx.mjs';
 
@@ -143,6 +143,50 @@ test('progress text and collapsed work intervals stay in chronological order', (
   assert.equal((html.match(/message-work-toggle/g) ?? []).length, 2);
   assert.match(html, /Read secret-tool-target\.ts/);
   assert.doesNotMatch(html, /Private reasoning|trace-card|thread-tool-row/);
+});
+
+test('Kiro compaction status replaces its progress label and is visible after reopening the chat', () => {
+  const normalizer = new AcpActivityNormalizer();
+  const row = (sequence, kiro) => ({
+    messageId: 'a1', source: 'provider', sequence,
+    activity: normalizer.normalize({ sessionUpdate: 'session_info_update', _meta: { kiro } }),
+  });
+  const start = row(1, { kind: 'summarization_started' });
+  const view = (rows, running) => render({
+    running,
+    session: { id: 's1', messages: [message('a1', 'assistant', running ? '' : 'Final answer', running ? 'streaming' : 'complete')] },
+    transcript: hydrateTranscript(rows),
+  });
+  assert.match(view([start], true), /Compacting context…/);
+  assert.doesNotMatch(view([start], false), /Compacting context/);
+  const completed = row(2, { kind: 'summarization_completed', conversationSummary: 'Internal checkpoint' });
+  for (const running of [true, false]) {
+    const html = view([start, completed], running);
+    assert.equal((html.match(/Context compacted/g) ?? []).length, 1);
+    assert.doesNotMatch(html, /Compacting context|Internal checkpoint/);
+  }
+  const merged = mergeTranscriptState(hydrateTranscript([start]), hydrateTranscript([start, completed]));
+  assert.equal(merged.a1.compaction.text, 'Context compacted');
+  assert.match(view([start, row(2, { kind: 'summarization_failed', reason: 'error' })], false), /Context compaction failed/);
+});
+
+test('saved Kiro context-gatherer output stays out of the trace even after its tool row is trimmed', () => {
+  const report = '<result> <answer>Large child report</answer> <search_summary>Internal search summary</search_summary> <relevant_files></relevant_files> <relevant_file_ranking></relevant_file_ranking> </result>';
+  const row = (sequence, activity) => ({ messageId: 'a1', source: 'provider', sequence, activity });
+  const commentary = row(2, { type: 'activity.reasoning.delta', kind: 'commentary', text: `Parent commentary <result>example</result>\n\n${report}`, completedAt: 200 });
+  const tool = row(1, { type: 'activity.tool.closed', callId: 't', tool: 'Sub-agent: context-gatherer', argumentsJson: '{}', status: 'success', details: 'Search findings' });
+  const view = (rows) => render({
+    running: true,
+    session: { id: 's1', messages: [message('a1', 'assistant', '', 'streaming')] },
+    transcript: hydrateTranscript(rows),
+  });
+  assert.match(view([tool, commentary]), /Context Gatherer/);
+  const moreTools = Array.from({ length: 119 }, (_, index) => row(index + 3, {
+    type: 'activity.tool.closed', callId: `read-${index}`, tool: 'read_file', status: 'success',
+  }));
+  const html = view([tool, commentary, ...moreTools]);
+  assert.match(html, /Parent commentary <result>example<\/result>/);
+  assert.doesNotMatch(html, /Context Gatherer|Large child report|Internal search summary|Context compacted/);
 });
 
 test('the elapsed indicator also covers the gap before an assistant message exists and clears when idle', () => {

@@ -11,10 +11,13 @@ export class AcpActivityNormalizer {
   normalize(update) {
     const source = record(update);
     const kind = normalizeName(source.sessionUpdate ?? source.type ?? source.kind);
+    const meta = record(source._meta);
+    const kiro = record(meta.kiro);
     if (kind === 'session_info_update') {
-      const meta = record(source._meta);
-      const contextUsage = kiroContextUsage(record(meta.kiro));
+      const contextUsage = kiroContextUsage(kiro);
       if (contextUsage) return providerActivity('activity.usage', { contextUsage });
+      const compaction = kiroCompaction(kiro);
+      if (compaction) return compaction;
       if (!Object.prototype.hasOwnProperty.call(meta, 'opencode/retry')) return null;
       const retry = record(meta['opencode/retry']);
       const attempt = Number(retry.attempt);
@@ -26,13 +29,12 @@ export class AcpActivityNormalizer {
         message: `OpenCode is retrying the request (attempt ${attempt}).${detail ? ` ${detail}` : ''}`,
       });
     }
-    if (kind === 'agent_message_chunk') {
+    if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
+      // Kiro forwards child streams on the parent session ID. The subagent tool update carries its result.
+      if (text(kiro.agentSubtaskId)) return null;
       const value = contentText(source.content);
-      return value ? providerActivity('activity.text.delta', { text: value }) : null;
-    }
-    if (kind === 'agent_thought_chunk') {
-      const value = contentText(source.content);
-      return value ? providerActivity('activity.reasoning.delta', { text: value }) : null;
+      const type = kind === 'agent_message_chunk' ? 'activity.text.delta' : 'activity.reasoning.delta';
+      return value ? providerActivity(type, { text: value }) : null;
     }
     if (kind === 'tool_call' || kind === 'tool_call_update') return this.#tool(source);
     if (kind === 'plan' || kind === 'plan_update' || kind === 'plan_updated') {
@@ -66,6 +68,23 @@ export class AcpActivityNormalizer {
     const type = previous ? 'activity.tool.updated' : 'activity.tool.opened';
     this.#toolStates.set(callId, { tool, status, argumentsJson });
     return providerActivity(type, base);
+  }
+}
+
+function kiroCompaction(meta) {
+  if (meta.replay === true || text(meta.agentSubtaskId)) return null;
+  switch (meta.kind) {
+    case 'summarization_started':
+      return providerActivity('activity.status', { code: 'context_compaction_started', message: 'Compacting context…' });
+    case 'summarization_completed':
+      return providerActivity('activity.status', { code: 'context_compaction_finished', message: 'Context compacted' });
+    case 'summarization_failed':
+      return providerActivity('activity.status', {
+        code: 'context_compaction_finished',
+        message: meta.reason === 'canceled' ? 'Context compaction cancelled' : 'Context compaction failed',
+      });
+    default:
+      return null;
   }
 }
 
