@@ -54,6 +54,52 @@ test('runtime sends detached Cuppet context to provider but persists only visibl
   } finally { await runtime.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('Kiro follow-ups retain earlier user instructions alongside automatic context memory', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cuppet-kiro-context-'));
+  const events = [];
+  const requests = [];
+  const first = 'Preserve the original label “Café  Menu”.';
+  const followUps = ['Add a keyboard shortcut.', 'Finish and verify the change.'];
+  const runtime = new RuntimeService({
+    databasePath: join(dir, 'db.sqlite3'),
+    dataDir: dir,
+    emit: (event) => events.push(event),
+    tst: {
+      configured: true,
+      async prepareContext() { return { observation_complete: true, stm: [{ key: 'goal', value: 'Work on the menu' }] }; },
+      async turnCompleted() {},
+      close() {},
+    },
+    backgroundFactory: backgroundStub,
+    providerFactory: () => ({
+      async stream(messages, { onDelta, tools }) {
+        if (tools.length) requests.push(structuredClone(messages));
+        const text = messages.findLast((message) => message.role === 'user').content;
+        await onDelta(`Done: ${text}`);
+      },
+    }),
+  });
+  try {
+    for (const providerID of ['kiro', 'codex']) {
+      const session = await runtime.handle('session.create');
+      const turns = [first, ...followUps];
+      for (const [index, text] of turns.entries()) {
+        await runtime.handle('session.send', { sessionId: session.id, text, provider: { providerID } });
+        await waitForCount(events, (event) => event.type === 'run.finished' && event.sessionId === session.id, index + 1);
+      }
+      const sent = requests.at(-1);
+      assert.deepEqual(sent.filter((message) => message.role === 'user').map((message) => message.content), providerID === 'kiro' ? turns : followUps);
+      assert.ok(sent.some((message) => message.role === 'system' && message.content.includes('Work on the menu')));
+      assert.ok(!sent.some((message) => message.content === `Done: ${first}`));
+      const stored = await runtime.handle('session.get', { sessionId: session.id });
+      assert.deepEqual(stored.messages.filter((message) => message.role === 'user').map((message) => message.content), turns);
+    }
+  } finally {
+    await runtime.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('runtime owns TST completion at each terminal run boundary after run.finished', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cuppet-b1-terminal-tst-'));
   const events = [];

@@ -75,6 +75,36 @@ test('reliable Context Memory always bounds foreground history to the last two u
   assert.equal(trimmed.messages.some((message) => message.id === 'u3' || message.id === 'a3'), false);
 });
 
+test('automatic compaction can retain earlier user text verbatim within the context budget', async () => {
+  const compiler = new ContextCompiler({
+    tst: fakeTst({ observation_complete: true, stm: [{ key: 'goal', value: 'Keep the workspace rules' }] }),
+    cognitiveState: state(),
+  });
+  const rule = 'Keep   the exact label “Café”\n  and preserve this indentation.  ';
+  const priorImage = { mime: 'image/png', dataUrl: 'data:image/png;base64,eA==' };
+  const large = 'Large earlier request '.repeat(4_000);
+  const messages = [
+    { role: 'user', content: rule, attachments: [priorImage], imageAttachments: [priorImage] },
+    { role: 'assistant', content: 'Original assistant output' },
+    { role: 'user', content: large },
+    { role: 'assistant', content: 'Response to the large request' },
+    { role: 'user', content: 'Fix the label' },
+    { role: 'assistant', content: 'I found the label' },
+    { role: 'user', content: 'Continue with the fix' },
+  ];
+  const before = structuredClone(messages);
+  const compiled = await compiler.compile({
+    sessionId: 'exact-replay', messages, usableTokens: 4_096, userMessageId: 'latest', preserveEarlierUserText: true,
+  });
+  assert.equal(compiled.trimmed, true);
+  assert.deepEqual(compiled.messages[0], { role: 'user', content: rule });
+  assert.deepEqual(compiled.messages.filter((message) => message.role !== 'system').map((message) => message.content), [
+    rule, 'Fix the label', 'I found the label', 'Continue with the fix',
+  ]);
+  assert.match(compiled.messages.find((message) => message.role === 'system').content, /Keep the workspace rules/);
+  assert.deepEqual(messages, before);
+});
+
 test('previous user messages become session memory references without expanding automatic context', async () => {
   const messages = Array.from({ length: 4 }, (_, i) => ({ id: `u${i}`, sequence: i + 1, role: 'user', content: `Original request ${i} ${'x'.repeat(5000)}` }));
   const before = structuredClone(messages);

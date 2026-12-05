@@ -681,7 +681,10 @@ export class RuntimeService {
             messages: durable.filter((message) => !(message.role === 'system' && String(message.content ?? '').startsWith('[PE3 routing marker]'))).map((message) => ({ ...message })),
             mode: this.#cognitive.mode(sessionId), injected: false, trimmed: false, budgetTokens: 0, tst: this.#tst?.status ?? null,
           }
-          : await this.#compiler.compile({ sessionId, messages: durable, usableTokens: contextWindow(provider), estimatedTokens: estimateMessages(durable), userMessageId: execution?.activeUserId ?? userId, projectRoot, signal });
+          : await this.#compiler.compile({
+            sessionId, messages: durable, usableTokens: contextWindow(provider), estimatedTokens: estimateMessages(durable),
+            userMessageId: execution?.activeUserId ?? userId, projectRoot, preserveEarlierUserText: providerID === 'kiro', signal,
+          });
         const routedMessages = providerOwnsAgentInstructions
           ? compiled.messages
           : injectIntegrationContext(injectPe3Context(compiled.messages, refreshPaths, attachments), integrations, this.#mcp?.status?.() ?? []);

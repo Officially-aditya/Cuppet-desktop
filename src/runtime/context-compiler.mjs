@@ -15,7 +15,7 @@ export class ContextCompiler {
   #tst; #planStore; #state; #epochs = new Map(); #indexedUserMessages = new Map();
   constructor({ tst, planStore, cognitiveState }) { this.#tst = tst; this.#planStore = planStore; this.#state = cognitiveState; }
 
-  async compile({ sessionId, messages, usableTokens = 128_000, estimatedTokens, userMessageId, projectRoot = null, signal }) {
+  async compile({ sessionId, messages, usableTokens = 128_000, estimatedTokens, userMessageId, projectRoot = null, preserveEarlierUserText = false, signal }) {
     signal ??= tstOptions().signal; checkTstSignal(signal);
     const mode = this.#state?.mode(sessionId) === 'plan' ? 'plan' : 'foreground';
     const orchestrator = this.#state?.snapshot().orchestratorEnabled === true || process.env.CUPPET_ORCHESTRATOR === '1';
@@ -50,7 +50,11 @@ export class ContextCompiler {
     const trim = canTrim({ messages: source, estimated, usableTokens, epoch, mode: experimentMode });
     const selected = trim ? selectRecentTurns(modelSource, experimentMode === 'stm_events' ? 1 : 2) : modelSource;
     const output = injectBlocks(selected, [compaction?.directive, epoch.block].filter(Boolean).join('\n\n'), experimentMode === 'stm_only' ? '' : planBlock);
-    return { messages: output, mode: experimentMode, injected: Boolean(compaction || epoch.block || planBlock), trimmed: trim || manuallyTrimmed, tst: this.#tst?.status ?? null, budgetTokens: epoch.budgetTokens, projectionComplete: epoch.projectionComplete };
+    const earlierUserText = trim && preserveEarlierUserText && experimentMode === 'foreground'
+      ? retainEarlierUserText(modelSource, selected.length, usableTokens - estimateMessages(output))
+      : [];
+    const replay = earlierUserText.length ? [...earlierUserText, ...output] : output;
+    return { messages: replay, mode: experimentMode, injected: Boolean(compaction || epoch.block || planBlock), trimmed: trim || manuallyTrimmed, tst: this.#tst?.status ?? null, budgetTokens: epoch.budgetTokens, projectionComplete: epoch.projectionComplete };
   }
 
   async stmCompactionDirective({ sessionId, prompt, messages, usableTokens = 128_000, signal }) {
@@ -179,6 +183,20 @@ function canTrim({ messages, estimated, usableTokens, epoch, mode }) {
 function selectRecentTurns(messages, count) {
   const userIndexes = messages.flatMap((message, i) => message.role === 'user' ? [i] : []); if (userIndexes.length <= count) return messages.map((message) => ({ ...message }));
   return messages.slice(userIndexes[userIndexes.length - count]).map((message) => ({ ...message }));
+}
+function retainEarlierUserText(messages, recentCount, availableTokens) {
+  let budget = Math.min(COMPILED_CONTEXT_MAX_TOKENS, availableTokens);
+  const retained = [];
+  for (let index = messages.length - recentCount - 1; index >= 0 && budget > 0; index -= 1) {
+    const { role, content } = messages[index];
+    if (role !== 'user' || typeof content !== 'string' || !content.trim()) continue;
+    // Retain whole messages in the budget. The history tool can recover any skipped text.
+    const tokens = Math.ceil(Buffer.byteLength(content, 'utf8') / 4) + 3;
+    if (tokens > budget) continue;
+    retained.push({ role, content });
+    budget -= tokens;
+  }
+  return retained.reverse();
 }
 async function retrievalHints(prompt, projectRoot, signal) {
   const paths = await gitRetrievalPaths(projectRoot, signal);
