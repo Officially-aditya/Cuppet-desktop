@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { JournaledToolRuntime } from '../src/runtime/journaled-tool-runtime.mjs';
 import { activityFromToolRuntimeEvent, providerActivity } from '../src/runtime/providers/activity.mjs';
 import { ProviderRuntimeManager } from '../src/runtime/providers/runtime-manager.mjs';
-import { hydrateTranscript, reduceTranscriptEvent } from '../src/renderer/react/chat-transcript.ts';
+import { hydrateTranscript, mergeTranscriptState, reduceTranscriptEvent } from '../src/renderer/react/chat-transcript.ts';
+import { loadModule } from './helpers/load-tsx.mjs';
 
 function managedAdapter(config = { providerID: 'opencode' }) {
   return {
@@ -174,6 +178,44 @@ test('Kiro usage supersedes the local context estimate and its turn limit notice
   const state = hydrateTranscript(rows)[messageId];
   assert.deepEqual(state.contextUsage, { usedPercent: 2.4, windowTokens: 1_000_000, sequence: 3 });
   assert.deepEqual(state.items.map(item => item.code), ['provider_turn_limit']);
+});
+
+test('the compact palette shows a token count from recorded Kiro context usage', () => {
+  const { useChatPalette } = loadModule(fileURLToPath(new URL('../src/renderer/react/use-chat-palette.tsx', import.meta.url)));
+  const messageId = 'kiro-turn';
+  const row = (sequence, contextUsage) => ({
+    messageId, source: 'provider', sequence, activity: providerActivity('activity.usage', { contextUsage }),
+  });
+  const renderUsage = (contextUsage) => renderToStaticMarkup(createElement(function CompactPalette() {
+    return useChatPalette({
+      value: '/compact', setValue: () => {}, commands: [{ id: 'compact', slash: 'compact' }],
+      session: { id: 'kiro-chat' }, mode: 'build', composerKey: 'kiro-chat',
+      contextUsage, focusComposer: () => {}, onSubmitCommand: async () => {},
+    }).paletteView;
+  }));
+  const render = (...rows) => renderUsage(hydrateTranscript(rows)[messageId]?.contextUsage);
+  const count = (used, window) => `${used.toLocaleString()} / ${window.toLocaleString()} tokens`;
+  const opusWindow = 1_000_000;
+  const initialEstimate = row(1, { usedTokens: 6_000, windowTokens: 128_000, estimated: true });
+  const live = row(2, { usedPercent: 2.4 });
+  const streaming = render(initialEstimate, live);
+  assert.match(streaming, /2\.4% used/);
+  assert.ok(!streaming.includes((128_000).toLocaleString()));
+
+  const complete = render(initialEstimate, live, row(3, { usedPercent: 2.4, windowTokens: opusWindow }));
+  assert.ok(complete.includes(`≈ ${count(24_000, opusWindow)} · 2.4% estimated`));
+  assert.match(complete, /aria-valuemax="1000000" aria-valuenow="24000"/);
+  const sizeOnly = row(3, { usedPercent: null, windowTokens: opusWindow });
+  const lateUpdate = row(4, { usedPercent: 3 });
+  assert.ok(render(initialEstimate, live, sizeOnly).includes(`≈ ${count(24_000, opusWindow)}`));
+  assert.ok(render(live, sizeOnly, lateUpdate).includes(`≈ ${count(30_000, opusWindow)}`));
+  const merged = mergeTranscriptState(hydrateTranscript([lateUpdate]), hydrateTranscript([sizeOnly]));
+  assert.ok(renderUsage(merged[messageId].contextUsage).includes(`≈ ${count(30_000, opusWindow)}`));
+  assert.ok(render(sizeOnly).includes(`${opusWindow.toLocaleString()}-token window`));
+  assert.ok(render(row(1, { usedPercent: 7, windowTokens: 986_000 })).includes(`≈ ${count(69_020, 986_000)}`));
+  const exact = render(row(1, { usedTokens: 6_000, windowTokens: 258_400 }));
+  assert.ok(exact.includes(`${count(6_000, 258_400)} · 2.3%`));
+  assert.doesNotMatch(exact, /estimated/);
 });
 
 test('canonical provider tool telemetry cannot leak as execution lifecycle', async () => {

@@ -132,17 +132,19 @@ function IntegrationMentionPalette({ onChoose }: { onChoose: () => void }) {
 }
 
 function ContextUsageBar({ usage }: { usage?: ContextUsage }) {
-  const tokens = usage && 'usedTokens' in usage ? usage : null;
   const usedPercent = usage && 'usedPercent' in usage ? usage.usedPercent : null;
-  const percent = Math.min(100, tokens ? tokens.usedTokens / tokens.windowTokens * 100 : usedPercent ?? 0);
+  const windowTokens = usage?.windowTokens;
+  const estimatedTokens = usedPercent !== null && windowTokens
+    ? { usedTokens: Math.round(windowTokens * (usedPercent / 100)), windowTokens, estimated: true }
+    : null;
+  const tokens = usage && 'usedTokens' in usage ? usage : estimatedTokens;
+  const percent = Math.min(100, usedPercent ?? (tokens ? tokens.usedTokens / tokens.windowTokens * 100 : 0));
   const percentLabel = percent > 0 && percent < 0.1 ? '<0.1' : percent.toFixed(1).replace(/\.0$/, '');
-  const reported = [
-    usedPercent !== null ? `${percentLabel}% used` : '',
-    usage?.windowTokens ? `${usage.windowTokens.toLocaleString()}-token window` : '',
-  ].filter(Boolean).join(' · ');
+  const reported = usedPercent !== null ? `${percentLabel}% used`
+    : windowTokens ? `${windowTokens.toLocaleString()}-token window` : 'Usage unavailable';
   const label = tokens
     ? `${tokens.estimated ? '≈ ' : ''}${tokens.usedTokens.toLocaleString()} / ${tokens.windowTokens.toLocaleString()} tokens · ${percentLabel}%${tokens.estimated ? ' estimated' : ''}`
-    : reported || 'Usage unavailable';
+    : reported;
   const progressMax = tokens?.windowTokens ?? (usedPercent !== null ? 100 : undefined);
   const progressValue = tokens ? Math.min(tokens.usedTokens, tokens.windowTokens) : usedPercent === null ? undefined : percent;
   return (

@@ -72,8 +72,11 @@ export function mergeTranscriptState(live: TranscriptState, durable: TranscriptS
         if (item.status !== 'running' && durableItem.status === 'running') byId.set(item.id, item);
       }
     }
-    const contextUsage = current.contextUsage && (!persisted.contextUsage || current.contextUsage.sequence >= persisted.contextUsage.sequence)
-      ? current.contextUsage : persisted.contextUsage;
+    const liveUsage = current.contextUsage;
+    const durableUsage = persisted.contextUsage;
+    const contextUsage = liveUsage && (!durableUsage || liveUsage.sequence >= durableUsage.sequence)
+      ? mergeContextUsage(durableUsage, liveUsage)
+      : durableUsage && mergeContextUsage(liveUsage, durableUsage);
     next[messageId] = {
       ...current,
       items: current.completedAt
@@ -164,9 +167,10 @@ export function reduceTranscriptEvent(state: TranscriptState, event: RuntimeEven
     const usage = contextUsageReading(activity.contextUsage);
     if (!usage) return state;
     return updateMessageState(state, messageId, (current) => {
-      const usageSequence = sequence ?? (current.contextUsage?.sequence ?? -1) + 1;
-      if (current.contextUsage && usageSequence < current.contextUsage.sequence) return current;
-      return { ...current, contextUsage: { ...usage, sequence: usageSequence } };
+      const previous = current.contextUsage;
+      const usageSequence = sequence ?? (previous?.sequence ?? -1) + 1;
+      if (previous && usageSequence < previous.sequence) return current;
+      return { ...current, contextUsage: mergeContextUsage(previous, { ...usage, sequence: usageSequence }) };
     });
   }
 
@@ -191,6 +195,13 @@ export function reduceTranscriptEvent(state: TranscriptState, event: RuntimeEven
   }
 
   return state;
+}
+
+function mergeContextUsage(previous: ContextUsage | undefined, latest: ContextUsage): ContextUsage {
+  if (previous && 'usedPercent' in previous && 'usedPercent' in latest) {
+    return { ...previous, ...latest, usedPercent: latest.usedPercent ?? previous.usedPercent };
+  }
+  return latest;
 }
 
 function contextUsageReading(value: unknown): ProviderContextUsage | null {
