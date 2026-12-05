@@ -12,6 +12,8 @@ let mcpChild = null;
 let mcp = null;
 let mcpStderr = '';
 let mcpServerName;
+let listedToolNames = [];
+let bridgeToken;
 let finishPermission;
 
 acp.on('line', (line) => {
@@ -37,6 +39,7 @@ async function handle(message) {
     const [server] = message.params?.mcpServers ?? [];
     if (!server?.name) throw new Error('Cuppet MCP server was not supplied to session/new');
     mcpServerName = server.name;
+    bridgeToken = server.env?.find((entry) => entry.name === 'CUPPET_MCP_BRIDGE_TOKEN')?.value;
     mcpChild = spawn(server.command, server.args ?? [], {
       env: { ...process.env, ...Object.fromEntries((server.env ?? []).map((item) => [item.name, item.value])) },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -49,6 +52,7 @@ async function handle(message) {
     if (!initialized?.capabilities?.tools) throw new Error('Cuppet MCP server did not advertise tools');
     mcp.notify('notifications/initialized', {});
     const listed = await mcp.request('tools/list', {});
+    listedToolNames = (listed?.tools ?? []).map((tool) => tool.name);
     for (const name of ['cuppet_plan', 'tst_explore', 'tst_read', 'tst_edit_batch', 'tst_validate']) {
       if (!listed?.tools?.some((tool) => tool.name === name)) throw new Error(`${name} was not advertised through Cuppet MCP`);
     }
@@ -59,6 +63,13 @@ async function handle(message) {
     return;
   }
   if (message.method === 'session/prompt') {
+    const promptText = message.params?.prompt?.[0]?.text ?? '';
+    const resourceIds = promptText.split('\n').filter((line) => line.startsWith('tool::'));
+    const toolIds = kiroV3 ? listedToolNames.map((name) => `tool::${mcpServerName}::${name}`) : [];
+    if (JSON.stringify(resourceIds) !== JSON.stringify(toolIds)) {
+      throw new Error('Kiro resource IDs must match the tools registered for this session');
+    }
+    if (bridgeToken && promptText.includes(bridgeToken)) throw new Error('The MCP bridge token must stay out of the prompt');
     if (kiroV3) await checkKiroPermissions();
     const called = await mcp.request('tools/call', { name: 'cuppet_plan', arguments: { action: 'overview' } });
     if (called?.isError) throw new Error(called?.content?.[0]?.text || 'cuppet_plan failed');

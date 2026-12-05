@@ -86,6 +86,7 @@ const DESCRIPTORS = Object.freeze({
     supportsSessionCommandSettings: initialized => !kiroAcpExtensionMethods(initialized),
     sessionDeleteMethod: initialized => kiroAcpExtensionMethods(initialized)?.includes('_kiro/session/delete') ? '_kiro/session/delete' : null,
     promptMeta: initialized => kiroAcpExtensionMethods(initialized) ? { kiro: { contextBreakdown: 'summary' } } : null,
+    promptToolInstructions: kiroPromptToolInstructions,
     sessionCommandSettings: [
       {
         id: 'effort',
@@ -116,6 +117,17 @@ function kiroMcpPermissionIdentity(params, initialized) {
   if (!kiroAcpExtensionMethods(initialized)) return meta?.mcpToolIdentity;
   const tool = meta?.kiro?.mcpTool;
   return tool?.version === 1 ? tool.identity : null;
+}
+
+function kiroPromptToolInstructions(initialized, toolSession) {
+  if (!kiroAcpExtensionMethods(initialized)) return '';
+  const catalog = toolSession?.toolCatalog?.();
+  if (!catalog?.toolNames.length) return '';
+  return [
+    'These are the Cuppet MCP resource IDs for this Kiro session.',
+    'If a tool must be loaded on demand, use its exact ID from this list. Invoke available tools by their advertised names.',
+    ...catalog.toolNames.map((name) => `tool::${catalog.serverName}::${name}`),
+  ].join('\n');
 }
 
 export function localCliDescriptor(value) {

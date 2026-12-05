@@ -376,7 +376,7 @@ export class AcpSessionRuntime {
     try {
       const prompt = await Promise.race([this.#rpc.request(
         'session/prompt',
-        sessionPromptParams(this.#descriptor, sessionId, input.messages ?? [], this.#initialized),
+        sessionPromptParams(this.#descriptor, sessionId, input.messages ?? [], this.#initialized, hooks.toolSession),
         PROMPT_TIMEOUT_MS,
       ), promptFailure]);
       if (turn.stalled) throw stalledError(this.#descriptor);
@@ -874,8 +874,9 @@ function normalizeSessionSelection(selection) {
     effort: text(source.effort) || null,
   };
 }
-function sessionPromptParams(descriptor, sessionId, messages, initialized) {
-  const content = [{ type: 'text', text: serializeConversation(messages) }];
+function sessionPromptParams(descriptor, sessionId, messages, initialized, toolSession) {
+  const toolInstructions = descriptor?.promptToolInstructions?.(initialized, toolSession);
+  const content = [{ type: 'text', text: serializeConversation(messages, toolInstructions) }];
   if (initialized?.agentCapabilities?.promptCapabilities?.image === true) {
     for (const message of Array.isArray(messages) ? messages : []) {
       if (message?.role !== 'user' || !Array.isArray(message.imageAttachments)) continue;
@@ -889,7 +890,18 @@ function sessionPromptParams(descriptor, sessionId, messages, initialized) {
   const meta = descriptor?.promptMeta?.(initialized);
   return { sessionId, [parameter]: content, ...(meta ? { _meta: meta } : {}) };
 }
-function serializeConversation(messages) { const value=(Array.isArray(messages)?messages:[]).map((m)=>`[${String(m?.role??'user').toUpperCase()}]\n${typeof m?.content==='string'?m.content:JSON.stringify(m?.content??'')}`).join('\n\n'); const bytes=Buffer.from(value,'utf8'); return bytes.length<=MAX_PROMPT_BYTES?value:`${bytes.subarray(bytes.length-MAX_PROMPT_BYTES).toString('utf8')}\n\n[Earlier compiled context truncated by Cuppet before ACP transport.]`; }
+function serializeConversation(messages, toolInstructions) {
+  const prefix = toolInstructions ? `[SYSTEM]\n${toolInstructions}\n\n` : '';
+  const conversation = (Array.isArray(messages) ? messages : []).map((message) => {
+    const role = String(message?.role ?? 'user').toUpperCase();
+    const content = typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content ?? '');
+    return `[${role}]\n${content}`;
+  }).join('\n\n');
+  const bytes = Buffer.from(conversation, 'utf8');
+  const budget = MAX_PROMPT_BYTES - Buffer.byteLength(prefix);
+  if (bytes.length <= budget) return prefix + conversation;
+  return `${prefix}${bytes.subarray(bytes.length - budget).toString('utf8')}\n\n[Earlier compiled context truncated by Cuppet before ACP transport.]`;
+}
 function normalizeUsage(value){const s=record(value); if(!Object.keys(s).length)return null; const n=(v)=>Number.isFinite(Number(v))?Number(v):0; return {inputTokens:n(s.inputTokens??s.input_tokens),outputTokens:n(s.outputTokens??s.output_tokens),totalTokens:n(s.totalTokens??s.total_tokens),cachedInputTokens:n(s.cachedInputTokens??s.cached_input_tokens??s.cachedReadTokens),reasoningTokens:n(s.reasoningTokens??s.reasoning_tokens)};}
 function supportsSessionClose(initialized){const capabilities=record(record(initialized).agentCapabilities); const sessions=record(capabilities.sessionCapabilities); return sessions.close !== undefined && sessions.close !== false;}
 function supportsSessionDelete(initialized){const capabilities=record(record(initialized).agentCapabilities); const sessions=record(capabilities.sessionCapabilities); return sessions.delete !== undefined && sessions.delete !== false;}

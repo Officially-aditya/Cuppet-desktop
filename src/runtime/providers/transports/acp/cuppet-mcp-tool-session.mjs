@@ -85,6 +85,11 @@ export class CuppetMcpToolSession {
     };
   }
 
+  toolCatalog() {
+    if (!this.#server || !this.#executeTool || this.#signal?.aborted) return null;
+    return { serverName: this.#serverName, toolNames: this.#definitions.map((tool) => tool.name) };
+  }
+
   permissionToolName(identity) {
     if (identity?.serverName !== this.#serverName || !this.#executeTool || this.#signal?.aborted) return null;
     return this.#definitions.find(tool => tool.name === identity.toolName)?.name ?? null;

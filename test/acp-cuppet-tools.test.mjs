@@ -18,7 +18,7 @@ test('ACP session receives Cuppet tools when its descriptor enables the bridge',
   mcpToolBridge: true,
 }));
 
-test('Kiro V3 can use Cuppet read-only tools in Plan mode', { timeout: 5_000 }, () => assertCuppetToolsAvailable(localCliDescriptor('kiro'), {
+test('Kiro V3 receives exact MCP resource IDs and can use read-only tools in Plan mode', { timeout: 5_000 }, () => assertCuppetToolsAvailable(localCliDescriptor('kiro'), {
   fixtureArgs: ['kiro-v3'],
   mode: 'plan',
 }));
