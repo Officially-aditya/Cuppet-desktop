@@ -83,7 +83,8 @@ export class AcpRpcChannel {
     }
     const id = this.#nextId++;
     return new Promise((resolveRequest, rejectRequest) => {
-      const timer = setTimeout(() => {
+      // A null timeout leaves the deadline to the caller, such as the prompt inactivity watchdog.
+      const timer = timeoutMs === null ? null : setTimeout(() => {
         this.#pending.delete(id);
         rejectRequest(providerFailureError(`${method} timed out.`, {
           code: 'PROVIDER_TIMEOUT',

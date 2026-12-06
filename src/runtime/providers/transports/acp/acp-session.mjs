@@ -24,9 +24,9 @@ import { providerSessionScope, providerSessionStore } from '../../session-store.
 const REQUEST_TIMEOUT_MS = 30_000;
 const STARTUP_TIMEOUT_MS = 120_000;
 const AUTHENTICATION_TIMEOUT_MS = 5 * 60_000;
-const PROMPT_TIMEOUT_MS = 30 * 60_000;
 const MAX_PROMPT_BYTES = 2 * 1024 * 1024;
-const DEFAULT_INACTIVITY_TIMEOUT_MS = 120_000;
+// A turn has no total deadline. It stops only after this long without ACP activity.
+const DEFAULT_INACTIVITY_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
 
 export class AcpSessionRuntime {
@@ -377,7 +377,7 @@ export class AcpSessionRuntime {
       const prompt = await Promise.race([this.#rpc.request(
         'session/prompt',
         sessionPromptParams(this.#descriptor, sessionId, input.messages ?? [], this.#initialized, hooks.toolSession),
-        PROMPT_TIMEOUT_MS,
+        null,
       ), promptFailure]);
       if (turn.stalled) throw stalledError(this.#descriptor);
       if (signal?.aborted || turn.cancelled) throw abortError();

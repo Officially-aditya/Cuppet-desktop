@@ -43,6 +43,21 @@ test('ACP cwd denial preserves the directory and stops the supervisor from respa
   } finally { await runtime.close(); }
 });
 
+test('ACP requests with a null timeout have no total deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let written;
+  const processHandle = { onLine() {}, onExit() {}, stderr: () => '', write: (message) => { written = message; }, async close() {} };
+  const rpc = new AcpRpcChannel({ processHandle, label: 'Kiro' });
+  let settled = false;
+  const request = rpc.request('session/prompt', {}, null).finally(() => { settled = true; });
+  t.mock.timers.tick(24 * 60 * 60_000);
+  await Promise.resolve();
+  assert.equal(settled, false);
+  await rpc.close();
+  await assert.rejects(request, { code: 'PROVIDER_TRANSPORT_CLOSED' });
+  assert.equal(written.method, 'session/prompt');
+});
+
 test('CLI probes use a safe cwd and still honor an explicitly requested directory', async () => {
   const args = ['-e', 'process.stdout.write(process.cwd())'];
   const automatic = await runProviderCommand(process.execPath, args, 3_000);
