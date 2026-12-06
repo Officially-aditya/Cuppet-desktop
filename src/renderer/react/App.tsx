@@ -16,6 +16,32 @@ import { askConfirm } from './dialog-store';
 import { ShellPanelControls } from './ShellPanelControls';
 import { ChatPane, type ComposerMode, type DeliveryMode } from './ChatPane';
 import { TstMemorySidebar } from './TstMemorySidebar';
+import type { BrowserNavigateRequest } from './BrowserTab';
+import { WorkspacePanel } from './WorkspacePanel';
+import { createFilesReveal, type FilesReveal } from './FilesTab';
+import { WORKSPACE_OPEN_LINK_EVENT, type WorkspaceOpenLinkDetail } from './project-links';
+import type { ChangesFocus } from './changes-model';
+import type { DiffFile } from './diff-parse';
+import {
+  WORKSPACE_PANEL_SETTING_EVENT,
+  closeWorkspacePanelTab,
+  openWorkspacePanelTab,
+  readWorkspaceLinksEnabled,
+  readWorkspacePanelEnabled,
+  readWorkspacePanelState,
+  showWorkspacePanelHome,
+  toggleWorkspacePanelTab,
+  writeWorkspacePanelState,
+  type WorkspacePanelState,
+} from './workspace-panel-state';
+import {
+  applyWorkspacePanelCommand,
+  workspacePanelCommandFor,
+  workspacePanelCommands,
+  workspacePanelShortcut,
+  type WorkspacePanelCommand,
+} from './workspace-panel-commands';
+import { RENDERER_COMMAND_EVENT } from './palette-actions';
 import { NewChatModal } from './NewChatModal';
 import { AddProjectModal } from './AddProjectModal';
 import { SearchModal } from './SearchModal';
@@ -90,6 +116,115 @@ export function App() {
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
   const activeRunning = Boolean(activeSessionId && running.has(activeSessionId));
   const activeComposerMode: ComposerMode = cognitive.orchestratorEnabled ? 'orchestrate' : mode;
+
+  // Workspace panel (behind a setting). State is saved per project; the legacy
+  // memory overlay keeps using `memoryOpen` while the setting is off.
+  const [workspacePanelEnabled, setWorkspacePanelEnabled] = useState(readWorkspacePanelEnabled);
+  const [workspacePanelRecord, setWorkspacePanelRecord] = useState<{ projectId: string | null; state: WorkspacePanelState }>(
+    () => ({ projectId: activeProjectId, state: readWorkspacePanelState(activeProjectId) }),
+  );
+  const workspacePanel = workspacePanelRecord.projectId === activeProjectId
+    ? workspacePanelRecord.state
+    : readWorkspacePanelState(activeProjectId);
+
+  useEffect(() => {
+    setWorkspacePanelRecord((record) => record.projectId === activeProjectId
+      ? record
+      : { projectId: activeProjectId, state: readWorkspacePanelState(activeProjectId) });
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    const sync = () => setWorkspacePanelEnabled(readWorkspacePanelEnabled());
+    window.addEventListener(WORKSPACE_PANEL_SETTING_EVENT, sync);
+    return () => window.removeEventListener(WORKSPACE_PANEL_SETTING_EVENT, sync);
+  }, []);
+
+  const updateWorkspacePanel = useCallback((update: (current: WorkspacePanelState) => WorkspacePanelState) => {
+    if (!activeProjectId) return;
+    setWorkspacePanelRecord((record) => {
+      const current = record.projectId === activeProjectId ? record.state : readWorkspacePanelState(activeProjectId);
+      return { projectId: activeProjectId, state: writeWorkspacePanelState(activeProjectId, update(current)) };
+    });
+  }, [activeProjectId]);
+
+  // The turn last picked from a "files modified" card; the Changes tab opens on it.
+  const [changesFocus, setChangesFocus] = useState<ChangesFocus | null>(null);
+  const changesFocusId = useRef(0);
+  const [filesReveal, setFilesReveal] = useState<(FilesReveal & { projectId: string }) | null>(null);
+  const [browserNavigate, setBrowserNavigate] = useState<(BrowserNavigateRequest & { projectId: string }) | null>(null);
+  const browserNavigateId = useRef(0);
+  const consumeBrowserNavigate = useCallback((id: number) => {
+    setBrowserNavigate((request) => request?.id === id ? null : request);
+  }, []);
+  const activeSessionProjectId = active?.projectId ?? null;
+  // Palette actions and keyboard shortcuts for the workspace panel (Phase 6).
+  const isMac = window.cuppet.native?.platform === 'darwin';
+  const paletteCommands = useMemo(
+    () => (workspacePanelEnabled ? [...commands, ...workspacePanelCommands(isMac)] : commands),
+    [commands, isMac, workspacePanelEnabled],
+  );
+  const panelProjectId = activeProjectId;
+  const runWorkspacePanelCommand = useCallback((command: WorkspacePanelCommand, options?: { toggleTab?: boolean }) => {
+    if (!panelProjectId) {
+      setToast('Open a project chat to use the workspace panel.');
+      return;
+    }
+    updateWorkspacePanel((current) => applyWorkspacePanelCommand(current, command, options));
+  }, [panelProjectId, updateWorkspacePanel]);
+
+  useEffect(() => {
+    const onOpenLink = (event: Event) => {
+      if (!workspacePanelEnabled || !readWorkspaceLinksEnabled() || !activeProjectId) return;
+      const detail = (event as CustomEvent<WorkspaceOpenLinkDetail>).detail;
+      if (!detail || detail.projectId !== activeProjectId) return;
+      if (detail.type === 'file') {
+        if (!detail.path) return;
+        event.preventDefault();
+        setFilesReveal({ ...createFilesReveal(detail.path, detail.line), projectId: activeProjectId });
+        updateWorkspacePanel((current) => openWorkspacePanelTab(current, 'files'));
+      } else if (detail.type === 'browser') {
+        if (!/^https?:\/\//i.test(detail.url)) return;
+        event.preventDefault();
+        browserNavigateId.current += 1;
+        setBrowserNavigate({ id: browserNavigateId.current, projectId: activeProjectId, url: detail.url });
+        updateWorkspacePanel((current) => openWorkspacePanelTab(current, 'browser'));
+      }
+    };
+    window.addEventListener(WORKSPACE_OPEN_LINK_EVENT, onOpenLink);
+    return () => window.removeEventListener(WORKSPACE_OPEN_LINK_EVENT, onOpenLink);
+  }, [activeProjectId, updateWorkspacePanel, workspacePanelEnabled]);
+
+  const modalOpen = Boolean(modal);
+  useEffect(() => {
+    if (!workspacePanelEnabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || modalOpen) return;
+      const command = workspacePanelShortcut(event, isMac);
+      if (!command) return;
+      event.preventDefault();
+      runWorkspacePanelCommand(command);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMac, modalOpen, runWorkspacePanelCommand, workspacePanelEnabled]);
+
+  useEffect(() => {
+    const onCommand = (event: Event) => {
+      const id = String((event as CustomEvent<{ id?: unknown }>).detail?.id ?? '');
+      const command = workspacePanelCommandFor(id);
+      if (command && workspacePanelEnabled) runWorkspacePanelCommand(command, { toggleTab: false });
+    };
+    window.addEventListener(RENDERER_COMMAND_EVENT, onCommand);
+    return () => window.removeEventListener(RENDERER_COMMAND_EVENT, onCommand);
+  }, [runWorkspacePanelCommand, workspacePanelEnabled]);
+
+  const inspectChanges = useCallback((files: DiffFile[], rawDiff = '') => {
+    if (!workspacePanelEnabled || !activeSessionId || !activeSessionProjectId || !files.length) return false;
+    changesFocusId.current += 1;
+    setChangesFocus({ id: changesFocusId.current, sessionId: activeSessionId, files, rawDiff, path: files[0].path });
+    updateWorkspacePanel((current) => openWorkspacePanelTab(current, 'changes'));
+    return true;
+  }, [activeSessionId, activeSessionProjectId, updateWorkspacePanel, workspacePanelEnabled]);
 
   useLayoutEffect(() => {
     const start = `chat-switch:${switchRequest.current}:start`;
@@ -565,15 +700,34 @@ export function App() {
   const openSettings = useCallback(() => { setSettingsSection('general'); setModal('settings'); }, []);
   const openAddProject = useCallback(() => { setProjectSource('local'); setModal('add-project'); }, []);
   const openProjectGraph = useCallback((projectId: string) => {
+    if (workspacePanelEnabled) {
+      if (activeProjectId === projectId) updateWorkspacePanel((current) => toggleWorkspacePanelTab(current, 'memory'));
+      else {
+        writeWorkspacePanelState(projectId, openWorkspacePanelTab(readWorkspacePanelState(projectId), 'memory'));
+        selectProject(projectId);
+      }
+      return;
+    }
     if (activeProjectId === projectId) setMemoryOpen((current) => !current);
     else { selectProject(projectId); setMemoryOpen(true); }
-  }, [activeProjectId, selectProject]);
-  const panels = { sidebar: !sidebarCollapsed, memory: memoryOpen, terminal: terminalOpen };
+  }, [activeProjectId, selectProject, updateWorkspacePanel, workspacePanelEnabled]);
+  const toggleRightPanel = useCallback(() => {
+    if (workspacePanelEnabled) updateWorkspacePanel((current) => ({ ...current, open: !current.open }));
+    else setMemoryOpen((current) => !current);
+  }, [updateWorkspacePanel, workspacePanelEnabled]);
+  const workspacePanelVisible = workspacePanelEnabled && Boolean(activeProjectId) && workspacePanel.open;
+  const composerTargetId = activeSessionId ?? (activeProjectId ? `draft:${activeProjectId}` : null);
+  const panels = {
+    sidebar: !sidebarCollapsed,
+    memory: workspacePanelEnabled ? workspacePanelVisible && workspacePanel.view === 'memory' : memoryOpen,
+    right: workspacePanelEnabled ? workspacePanelVisible : memoryOpen,
+    terminal: terminalOpen,
+  };
 
   if (loading) return <div className="react-boot"><div className="react-boot-brand"><img src={CUPPET_LOGO_URL} alt="" aria-hidden="true" /><span>Starting Cuppet…</span></div></div>;
 
   return (
-    <div className="app-shell react-app">
+    <div className={`app-shell react-app${workspacePanelVisible ? ' workspace-panel-open' : ''}`}>
       <Sidebar
         onError={showToast}
         projects={projects}
@@ -608,7 +762,7 @@ export function App() {
         mode={mode}
         activeMode={activeComposerMode}
         running={activeRunning}
-        commands={commands}
+        commands={paletteCommands}
         activity={[]}
         terminalOpen={panels.terminal}
         queuedTurns={queuedTurns}
@@ -626,8 +780,32 @@ export function App() {
         onAnswerQuestion={answerQuestion}
         permission={!modal && (!permission?.sessionId || permission.sessionId === activeSessionId) ? permission : null}
         onResolvePermission={resolvePermission}
+        onInspectChanges={inspectChanges}
       />
-      {active?.projectId && <TstMemorySidebar sessionId={active.id} projectName={activeProject?.name} running={activeRunning} open={panels.memory} onOpenChange={setMemoryOpen} />}
+      {workspacePanelEnabled
+        ? workspacePanelVisible && activeProjectId && (
+          <WorkspacePanel
+            key={activeProjectId}
+            state={workspacePanel}
+            session={active}
+            projectId={activeProjectId}
+            projectName={activeProject?.name}
+            projectRoot={activeProject?.path ?? null}
+            running={activeRunning}
+            sidebarCollapsed={sidebarCollapsed}
+            composerTargetId={composerTargetId}
+            changesFocus={changesFocus}
+            filesRevealRequest={filesReveal?.projectId === activeProjectId ? filesReveal : null}
+            browserNavigateRequest={browserNavigate?.projectId === activeProjectId ? browserNavigate : null}
+            onBrowserNavigateHandled={consumeBrowserNavigate}
+            onSelectView={(view) => updateWorkspacePanel((current) => view === 'home' ? showWorkspacePanelHome(current) : openWorkspacePanelTab(current, view))}
+            onCloseTab={(tab) => updateWorkspacePanel((current) => closeWorkspacePanelTab(current, tab))}
+            onWidthChange={(width) => updateWorkspacePanel((current) => ({ ...current, width }))}
+            onClose={() => updateWorkspacePanel((current) => ({ ...current, open: false }))}
+            onToast={showToast}
+          />
+        )
+        : active?.projectId && <TstMemorySidebar sessionId={active.id} projectName={activeProject?.name} running={activeRunning} open={panels.memory} onOpenChange={setMemoryOpen} />}
 
       {modal === 'new-chat' && <NewChatModal projects={projects} selectedProjectId={activeProjectId} onClose={() => setModal(null)} onStart={(projectId) => { startDraft(projectId); setModal(null); }} />}
       {modal === 'add-project' && <AddProjectModal initialSource={projectSource} onClose={() => setModal(null)} onAdded={async (project) => { await refreshLists(); startDraft(project.id); setModal(null); }} onError={showToast} />}
@@ -640,13 +818,14 @@ export function App() {
         state={{
           leftAvailable: true,
           leftOpen: panels.sidebar,
-          rightAvailable: Boolean(active?.projectId),
-          rightOpen: panels.memory,
+          rightAvailable: workspacePanelEnabled ? Boolean(activeProjectId) : Boolean(active?.projectId),
+          rightOpen: panels.right,
+          rightKind: workspacePanelEnabled ? 'workspace' : 'graph',
           bottomAvailable: true,
           bottomOpen: panels.terminal,
         }}
         onToggleLeft={() => setSidebarCollapsed((current) => !current)}
-        onToggleRight={() => setMemoryOpen((current) => !current)}
+        onToggleRight={toggleRightPanel}
         onToggleBottom={() => setTerminalOpen((current) => !current)}
       />
       <Toast message={toast} onClear={() => setToast(null)} />

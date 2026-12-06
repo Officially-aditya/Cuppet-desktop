@@ -12,6 +12,7 @@ import { buildMacSeatbeltProfile } from './sandbox/mac-seatbelt-driver.mjs';
 import { OperationBroker } from './sandbox/operation-broker.mjs';
 import { WorkspaceTstHandle } from './workspace-tst-handle.mjs';
 import { checkTstSignal, waitForTst, withTstRequest } from './tst-request.mjs';
+import { isAppBrowserTool, runAppBrowserTool } from './app-browser.mjs';
 
 const MAX_TOOL_OUTPUT = 128 * 1024;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -25,9 +26,9 @@ const MAX_BATCH_READS = 12;
 const MAX_VALIDATION_COMMANDS = 8;
 
 export class ToolRuntime {
-  #tst; #plans; #permissions; #questions; #db; #emit; #batchEdits; #writer; #externalTools; #mcpTools; #backgroundProcesses; #sandbox; #operations; #graphCache = new Map(); #workspaceEpoch = new Map();
+  #tst; #plans; #permissions; #questions; #db; #emit; #batchEdits; #writer; #externalTools; #mcpTools; #appBrowser; #backgroundProcesses; #sandbox; #operations; #graphCache = new Map(); #workspaceEpoch = new Map();
 
-  constructor({ tst, planStore, permissions, questions, db, batchEdits = null, writer = null, externalTools = null, mcpTools = null, backgroundProcesses = null, sandboxManager = null, dataDir = join(homedir(), '.cuppet-desktop'), emit = () => {} }) {
+  constructor({ tst, planStore, permissions, questions, db, batchEdits = null, writer = null, externalTools = null, mcpTools = null, appBrowser = null, backgroundProcesses = null, sandboxManager = null, dataDir = join(homedir(), '.cuppet-desktop'), emit = () => {} }) {
     this.#tst = tst;
     this.#plans = planStore;
     this.#permissions = permissions;
@@ -37,6 +38,7 @@ export class ToolRuntime {
     this.#writer = writer;
     this.#externalTools = externalTools;
     this.#mcpTools = mcpTools;
+    this.#appBrowser = appBrowser;
     this.#backgroundProcesses = backgroundProcesses ?? new BackgroundProcessManager();
     this.#sandbox = sandboxManager ?? new SandboxManager({ protectedPaths: [dataDir] });
     this.#operations = new OperationBroker({ sandbox: this.#sandbox, dataDir });
@@ -56,6 +58,11 @@ export class ToolRuntime {
     if (Array.isArray(integrations) && integrations.includes('mcp')) {
       const mcp = this.#mcpTools?.definitions?.() ?? [];
       if (Array.isArray(mcp)) tools.push(...mcp.slice(0, 96));
+    }
+    // Cuppet's built-in browser belongs to the project's workspace panel.
+    if (projectRoot && Array.isArray(integrations) && integrations.includes('appBrowser')) {
+      const browser = this.#appBrowser?.definitions?.() ?? [];
+      if (Array.isArray(browser)) tools.push(...browser);
     }
     return tools;
   }
@@ -109,7 +116,7 @@ export class ToolRuntime {
           executeTool,
           requestAgentPermission: async (request) => {
             // The ACP approval forwards the call to Cuppet, which applies its tool permissions during execution.
-            if (READ_ONLY_TOOLS.has(request?.cuppetMcpTool)) return 'once';
+            if (READ_ONLY_TOOLS.has(request?.cuppetMcpTool) || isAppBrowserTool(request?.cuppetMcpTool)) return 'once';
             const resources = agentPermissionResources(request);
             const permission = await this.#permissions.authorize({
               sessionId,
@@ -165,7 +172,8 @@ export class ToolRuntime {
       } });
       const output = capText(result.output ?? '', MAX_TOOL_OUTPUT);
       this.#db.finishToolExecution(executionId, { status: 'complete', output, permissionSource });
-      this.#emit({ type: 'tool.finished', sessionId, executionId, callId: call.id, tool: call.name, success: true, paths: result.paths ?? [], mutation: Boolean(result.mutation), output, message: output, ...(messageId ? { messageId } : {}) });
+      const imageCount = result.browserScreenshots ? this.#keepScreenshots(executionId, result.contentItems) : 0;
+      this.#emit({ type: 'tool.finished', sessionId, executionId, callId: call.id, tool: call.name, success: true, paths: result.paths ?? [], mutation: Boolean(result.mutation), output, message: output, ...(imageCount ? { imageCount } : {}), ...(messageId ? { messageId } : {}) });
       this.#noteWorkspaceActivity(projectRoot, call.name, result);
       // Memory bookkeeping must never be able to hold the model's tool result hostage (a wedged TST daemon used to block every tool call).
       if (result.details?.prepared !== true && result.details?.readOnly !== true) await waitForTst(settleWithin(this.#recordToolObservation(sessionId, call.name, result.paths?.[0] ?? ''), OBSERVATION_TIMEOUT_MS), signal).catch(() => undefined);
@@ -181,9 +189,12 @@ export class ToolRuntime {
     }
   }
 
-  async #dispatch({ name, args, executionId, sessionId, projectRoot, integrations, mode, signal, authorize, delegate }) {
+  async #dispatch({ name, args, executionId, sessionId, projectId, projectRoot, integrations, mode, signal, authorize, delegate }) {
     if (Array.isArray(integrations) && integrations.includes('mcp') && this.#mcpTools?.has?.(name)) {
       return this.#mcpCall({ name, args, authorize, signal });
+    }
+    if (projectRoot && Array.isArray(integrations) && integrations.includes('appBrowser') && this.#appBrowser?.has?.(name)) {
+      return runAppBrowserTool({ host: this.#appBrowser, name, args, projectId, projectRoot, authorize, signal });
     }
     if (Array.isArray(integrations) && integrations.includes('browserControl') && this.#externalTools?.has?.(name)) {
       const readOnly = ['browser_status', 'browser_observe', 'browser_inspect', 'browser_tabs'].includes(name);
@@ -199,6 +210,7 @@ export class ToolRuntime {
         contentItems: Array.isArray(result?.contentItems) ? result.contentItems : [],
         paths: [],
         mutation: false,
+        browserScreenshots: true,
       };
     }
     switch (name) {
@@ -244,6 +256,16 @@ export class ToolRuntime {
       paths: [],
       mutation: false,
     };
+  }
+
+  // Keeps the screenshots of a browserControl call for the transcript's screenshot cards. A storage
+  // failure only costs the card, never the tool result the model is waiting for.
+  #keepScreenshots(executionId, contentItems) {
+    const images = (Array.isArray(contentItems) ? contentItems : [])
+      .filter((item) => item?.type === 'inputImage' && typeof item.imageUrl === 'string')
+      .map((item) => ({ dataUrl: item.imageUrl }));
+    if (!images.length) return 0;
+    try { return Number(this.#db?.saveToolExecutionImages?.(executionId, images)) || 0; } catch { return 0; }
   }
 
   async close() {

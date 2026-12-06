@@ -263,7 +263,7 @@ export class ExecutionKernel {
 export function executionPathForTool(value) {
   const tool = text(value);
   if (OPTIMIZED_TOOLS.has(tool)) return 'optimized';
-  if (SEMANTIC_TOOLS.has(tool) || tool.startsWith('browser_')) return 'semantic';
+  if (SEMANTIC_TOOLS.has(tool) || tool.startsWith('browser_') || tool.startsWith('cuppet_browser_')) return 'semantic';
   if (RAW_TOOLS.has(tool)) return 'raw-fallback';
   return 'provider-extension';
 }

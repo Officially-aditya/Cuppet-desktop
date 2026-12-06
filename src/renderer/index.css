@@ -1,4 +1,4 @@
-@layer theme, base, commands, navigation, settings, execution, react, usage, composer-refinements, message-controls, sidebar-icons, sidebar-row-hover, controls, composer-mode, provider-model-settings, general-settings, mcp-settings, permission-inline, workspace-enhancements, markdown-code, dialog, tst-memory-sidebar, project-terminal, shell-panel-controls, diff-viewer, platform, appearance, ui, accessibility;
+@layer theme, base, commands, navigation, settings, execution, react, usage, composer-refinements, message-controls, sidebar-icons, sidebar-row-hover, controls, composer-mode, provider-model-settings, general-settings, mcp-settings, permission-inline, workspace-enhancements, markdown-code, dialog, tst-memory-sidebar, project-terminal, shell-panel-controls, workspace-panel, diff-viewer, changes-tab, files-tab, browser-tab, platform, appearance, ui, accessibility;
 
 @import url('./theme.css') layer(theme);
 @import url('./styles.css') layer(base);
@@ -24,7 +24,11 @@
 @import url('./tst-memory-sidebar.css') layer(tst-memory-sidebar);
 @import url('./project-terminal.css') layer(project-terminal);
 @import url('./shell-panel-controls.css') layer(shell-panel-controls);
+@import url('./workspace-panel.css') layer(workspace-panel);
 @import url('./diff-viewer.css') layer(diff-viewer);
+@import url('./changes-tab.css') layer(changes-tab);
+@import url('./files-tab.css') layer(files-tab);
+@import url('./browser-tab.css') layer(browser-tab);
 @import url('./macos-liquid-glass.css') layer(platform);
 @import url('./appearance.css') layer(appearance);
 @import url('./ui.css') layer(ui);

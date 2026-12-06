@@ -2,6 +2,17 @@ import type { CommandDefinition, CommandResult } from '../types';
 import { askChoice, askForm, askText } from './dialog-store';
 
 /**
+ * Palette actions with `authority: 'renderer'` change the window itself (for example the workspace
+ * panel), so they are announced with this window event instead of being sent to the runtime.
+ * The event detail is `{ id }`; App handles it.
+ */
+export const RENDERER_COMMAND_EVENT = 'cuppet:renderer-command';
+
+export function dispatchRendererCommand(id: string): void {
+  window.dispatchEvent(new CustomEvent(RENDERER_COMMAND_EVENT, { detail: { id } }));
+}
+
+/**
  * Runs a palette action. Actions that need input ask for it through the dialog queue, which replaces the blocking
  * window.prompt()/confirm() calls (Electron does not implement prompt(), and confirm() freezes the renderer).
  * Resolves null when the user cancels, and throws if the action cannot run or the runtime rejects it.

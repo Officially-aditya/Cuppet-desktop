@@ -57,6 +57,7 @@ export const IPC_METHODS = {
   'sessions.create': method('session:create', [['projectId?', 'nullableId']], 'Types.Session'),
   'sessions.get': method('session:get', [['sessionId', 'id'], ['options?', 'sessionWindow']], 'Types.Session'),
   'sessions.attachment': method('session:attachment', [['sessionId', 'id'], ['messageId', 'id'], ['index', 'attachmentIndex']], 'Types.Attachment | null'),
+  'sessions.toolImage': method('session:tool-image', [['sessionId', 'id'], ['executionId', 'id'], ['index', 'toolImageIndex']], 'Types.Attachment | null'),
   'sessions.search': method('session:search', [['query', 'text'], ['options?', 'object']], 'Types.SearchResult[]'),
   'sessions.rename': method('session:rename', [['sessionId', 'id'], ['title', 'text']]),
   'sessions.archive': method('session:archive', [['sessionId', 'id']]),
@@ -80,6 +81,21 @@ export const IPC_METHODS = {
   'projects.relocate': method('project:relocate', [['projectId', 'id'], ['path', 'path']], 'Types.Project'),
   'projects.checkoutBranch': method('project:checkout-branch', [['projectId', 'id'], ['branch', 'text']], 'Types.Project'),
   'projects.remove': method('project:remove', [['projectId', 'id']]),
+  'projects.listDirectory': method('project:list-directory', [['projectId', 'id'], ['path?', 'text'], ['options?', 'directoryWindow']], 'Types.ProjectDirectoryListing'),
+  'projects.readFile': method('project:read-file', [['projectId', 'id'], ['path', 'path']], 'Types.ProjectFilePreview'),
+  'projects.searchFiles': method('project:search-files', [['projectId', 'id'], ['query', 'text']], 'Types.ProjectFileSearch'),
+  'projects.gitDiff': method('project:git-diff', [['projectId', 'id'], ['options?', 'gitDiffOptions']], 'Types.ProjectGitDiff'),
+  'projects.watchDirectories': method('project:watch-directories', [['projectId', 'id'], ['paths', 'directoryPaths']], '{ watching: number }'),
+  'browser.state': method('browser:state', [['projectId', 'id']], 'Types.BrowserPaneState'),
+  'browser.show': method('browser:show', [['projectId', 'id'], ['bounds', 'bounds'], ['preset?', 'browserViewport']], 'Types.BrowserPaneState'),
+  'browser.hide': method('browser:hide', [['projectId?', 'id']], 'void'),
+  'browser.cover': method('browser:cover', [['projectId', 'id']], 'Types.BrowserCover | null'),
+  'browser.navigate': method('browser:navigate', [['projectId', 'id'], ['url', 'text']], 'Types.BrowserPaneState'),
+  'browser.command': method('browser:command', [['projectId', 'id'], ['command', 'browserCommand']], 'Types.BrowserPaneState'),
+  'browser.capture': method('browser:capture', [['projectId', 'id']], 'Types.BrowserCapture'),
+  'browser.devServers': method('browser:dev-servers', [], 'Types.DevServer[]'),
+  'browser.revealDownload': method('browser:reveal-download', [['downloadId', 'id']], '{ revealed: boolean }'),
+  'browser.setAgentAccess': method('browser:set-agent-access', [['enabled', 'boolean']], '{ enabled: boolean }'),
   'terminal.start': method('terminal:start', [['projectId', 'id'], ['options?', 'object']], 'Types.TerminalSession'),
   'terminal.write': method('terminal:write', [['sessionId', 'id'], ['input', 'text']], '{ written: boolean }'),
   'terminal.resize': method('terminal:resize', [['sessionId', 'id'], ['cols', 'dimension'], ['rows', 'dimension']], '{ resized: boolean }'),
@@ -106,6 +122,12 @@ export const IPC_METHODS = {
 export const IPC_EVENTS = {
   onEvent: { channel: 'cuppet:event', type: 'Types.RuntimeEvent' },
   'terminal.onEvent': { channel: 'cuppet:terminal:event', type: 'Types.TerminalEvent' },
+  'browser.onState': { channel: 'cuppet:browser:state', type: 'Types.BrowserPaneState' },
+  'browser.onFocusAddress': { channel: 'cuppet:browser:focus-address', type: 'string' },
+  'browser.onAppShortcut': { channel: 'cuppet:browser:app-shortcut', type: 'Types.BrowserAppShortcut' },
+  'browser.onDownload': { channel: 'cuppet:browser:download', type: 'Types.BrowserDownload' },
+  'browser.onAgentActivity': { channel: 'cuppet:browser:agent', type: 'Types.BrowserAgentActivity' },
+  'projects.onFilesChanged': { channel: 'cuppet:projects:files-changed', type: 'Types.ProjectFilesChanged' },
   'native.onOpenSession': { channel: 'cuppet:attention:open-session', type: 'string' },
   'native.onWindowMaximizeChange': { channel: 'cuppet:window:maximize-change', type: 'boolean' },
   'native.onHelpRequested': { channel: 'cuppet:menu:open-help', type: "'security' | 'privacy' | 'about'" },
@@ -119,6 +141,13 @@ export const IPC_ARGUMENT_TYPES = {
   attachments: 'Types.Attachment[]', command: 'string | { id: string; input?: Record<string, unknown> }',
   sessionWindow: '{ limit?: number; beforeSequence?: number }',
   attachmentIndex: 'number',
+  toolImageIndex: 'number',
+  bounds: '{ x: number; y: number; width: number; height: number }',
+  browserViewport: "'full' | 'mobile' | 'tablet'",
+  browserCommand: "'back' | 'forward' | 'reload' | 'stop' | 'devtools'",
+  directoryWindow: '{ offset?: number; limit?: number }',
+  directoryPaths: 'string[]',
+  gitDiffOptions: "{ scope?: 'uncommitted' | 'branch' }",
 };
 
 function plainObject(value) {
@@ -142,11 +171,27 @@ function valid(kind, value) {
     case 'boolean': return typeof value === 'boolean';
     case 'dimension': return Number.isInteger(value) && value > 0 && value <= 2000;
     case 'attachmentIndex': return Number.isSafeInteger(value) && value >= 0 && value < 16;
+    case 'toolImageIndex': return Number.isSafeInteger(value) && value >= 0 && value < 8;
     case 'sessionWindow': return plainObject(value)
       && Object.keys(value).every(key => ['limit', 'beforeSequence'].includes(key))
       && (value.limit === undefined || (Number.isSafeInteger(value.limit) && value.limit > 0 && value.limit <= 10_000))
       && (value.beforeSequence === undefined || (Number.isSafeInteger(value.beforeSequence) && value.beforeSequence > 0));
     case 'object': return plainObject(value) && jsonValue(value);
+    case 'bounds': return plainObject(value)
+      && Object.keys(value).length === 4
+      && ['x', 'y', 'width', 'height'].every((key) => typeof value[key] === 'number' && Number.isFinite(value[key]) && Math.abs(value[key]) <= 100_000);
+    case 'browserViewport': return ['full', 'mobile', 'tablet'].includes(value);
+    case 'browserCommand': return ['back', 'forward', 'reload', 'stop', 'devtools'].includes(value);
+    case 'directoryWindow': return plainObject(value)
+      && Object.keys(value).every((key) => ['offset', 'limit'].includes(key))
+      && (value.offset === undefined || (Number.isSafeInteger(value.offset) && value.offset >= 0))
+      && (value.limit === undefined || (Number.isSafeInteger(value.limit) && value.limit > 0 && value.limit <= 20_000));
+    // Folders shown in the Files tab; '' is the project root.
+    case 'directoryPaths': return Array.isArray(value) && value.length <= 512
+      && value.every((item) => typeof item === 'string' && item.length <= 4096 && !item.includes('\0'));
+    case 'gitDiffOptions': return plainObject(value)
+      && Object.keys(value).every((key) => key === 'scope')
+      && (value.scope === undefined || value.scope === 'uncommitted' || value.scope === 'branch');
     case 'mode': return ['plan', 'build'].includes(value);
     case 'autoMode': return typeof value === 'boolean' || value === 'full';
     case 'permissionReply': return ['once', 'always', 'reject'].includes(value);

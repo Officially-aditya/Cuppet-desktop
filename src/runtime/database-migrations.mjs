@@ -237,6 +237,23 @@ const migrations = [
         WHERE rate_limit_json IS NOT NULL AND status='error';
     `);
   },
+  // Screenshots returned by browserControl tools, shown as cards in the transcript.
+  // Kept out of activity_json so session loads and live events stay small.
+  function toolImages(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS tool_execution_images (
+        execution_id TEXT NOT NULL REFERENCES tool_executions(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        image_index INTEGER NOT NULL,
+        mime TEXT NOT NULL,
+        data_url TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (execution_id, image_index)
+      );
+      CREATE INDEX IF NOT EXISTS idx_tool_execution_images_session_created
+        ON tool_execution_images(session_id, created_at DESC);
+    `);
+  },
 ];
 
 export const DATABASE_SCHEMA_VERSION = migrations.length;

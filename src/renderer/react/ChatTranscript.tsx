@@ -3,7 +3,9 @@ import type { Ref } from 'react';
 import type { Project, Session } from '../types';
 import { refreshClientSession, type PendingUserMessage } from './client-session-state';
 import type { ActivityEntry } from './ChatPane';
-import { CopyIcon, CheckIcon, type DiffFile } from './DiffViewerModal';
+import { CopyIcon, CheckIcon } from './DiffViewerModal';
+import type { DiffFile } from './diff-parse';
+import { collectTurnDiff, EMPTY_TURN_DIFF } from './turn-diff';
 import { renderMarkdown } from './markdown';
 import { createMarkdownCache } from './markdown-cache';
 import { updateMarkdownTail } from './markdown-tail';
@@ -13,6 +15,8 @@ import { copyCodeBlock } from './code-copy';
 import { isProjectFileTarget, openChatLink } from './project-links';
 import { CUPPET_LOGO_URL } from './brand';
 import { AttachmentImage } from './AttachmentImage';
+import { ToolScreenshots } from './ToolScreenshots';
+import { collectToolScreenshots } from './tool-screenshots';
 import { formatWorkedDuration, orderedTranscriptItems, type ContextCompaction, type TranscriptItem, type TranscriptReasoning, type TranscriptState, type TranscriptStatus } from './chat-transcript';
 import { classifyTool, compactActivityText, groupTrace, humanToolLabel, parseToolArguments, summarizeTrace, toolActivityLabel, toolCommand, toolExploreFocus, toolLineRange, toolTargets, workGroupTiming, type WorkGroup } from './trace-summary';
 import { readTraceOpen, workWords, writeTraceOpen } from './trace-presentation';
@@ -28,6 +32,8 @@ type TraceTool = {
   label?: string;
   details?: string;
   sequence: number;
+  executionId?: string;
+  imageCount?: number;
 };
 type TraceItem = TraceReasoning | TraceTool | TraceStatus;
 const MAX_VISIBLE_USER_LINES = 10;
@@ -287,86 +293,8 @@ function MessageView({
     return `${message.status === 'stopped' || message.status === 'interrupted' ? 'Stopped after' : `${workWords(message.id).done} for`} ${formatWorkedDuration(durationMs)}`;
   }, [live, message.id, message.status, message.createdAt, message.updatedAt, completedAt]);
 
-  const { editedFiles, rawDiff } = useMemo(() => {
-    if (!assistant) return { editedFiles: [] as DiffFile[], rawDiff: '' };
-    const filesMap = new Map<string, DiffFile>();
-    let diffAccumulator = '';
-
-    for (const item of diffTrace) {
-      if (item.type !== 'tool') continue;
-      const normalized = item.tool.toLowerCase();
-      const kind = classifyTool(item.tool);
-      const itemDiff = item.details && item.details.includes('--- ') && item.details.includes('+++ ') ? item.details : '';
-      const isEdit = kind === 'edit' || kind === 'write' || Boolean(itemDiff);
-      if (!isEdit) continue;
-
-      const args = parseToolArguments(item.argumentsJson);
-      const targets = toolTargets(item.tool, args);
-      for (const target of targets) {
-        if (!filesMap.has(target)) {
-          filesMap.set(target, {
-            path: target,
-            status: kind === 'write' ? 'added' : 'modified',
-          });
-        }
-      }
-
-      const outputText = item.details || '';
-      if (itemDiff) {
-        diffAccumulator += (diffAccumulator ? '\n' : '') + itemDiff;
-        for (const target of targets) {
-          const file = filesMap.get(target);
-          if (file && !file.diff) file.diff = itemDiff;
-        }
-      } else if (normalized === 'workspace_edit' || /(^|[_-])edit($|[_-])/.test(normalized)) {
-        const p = String(args.path || targets[0] || '');
-        const oldText = String(args.old_text ?? args.oldText ?? '');
-        const newText = String(args.new_text ?? args.newText ?? '');
-        if (p && (oldText || newText)) {
-          const oldList = oldText ? oldText.split('\n') : [];
-          const newList = newText ? newText.split('\n') : [];
-          const oldLines = oldList.map((l) => `-${l}`).join('\n');
-          const newLines = newList.map((l) => `+${l}`).join('\n');
-          const chunk = `--- a/${p}\n+++ b/${p}\n@@ -1,${oldList.length} +1,${newList.length} @@\n${oldLines}${oldLines && newLines ? '\n' : ''}${newLines}`;
-          diffAccumulator += (diffAccumulator ? '\n' : '') + chunk;
-          const file = filesMap.get(p);
-          if (file) file.diff = chunk;
-        }
-      } else if (normalized === 'workspace_write' || /(^|[_-])write($|[_-])/.test(normalized)) {
-        const p = String(args.path || targets[0] || '');
-        const content = String(args.content ?? '');
-        if (p) {
-          const lines = content.split('\n').map((l) => `+${l}`).join('\n');
-          const chunk = `--- /dev/null\n+++ b/${p}\n@@ -0,0 +1,${lines.length} @@\n${lines}`;
-          diffAccumulator += (diffAccumulator ? '\n' : '') + chunk;
-          const file = filesMap.get(p);
-          if (file) {
-            file.diff = chunk;
-            file.status = 'added';
-          }
-        }
-      } else if (normalized === 'tst_edit_batch') {
-        const operations = Array.isArray(args.operations) ? args.operations : [];
-        for (const op of operations) {
-          const p = String(op.target?.path || op.path || '');
-          const expected = String(op.target?.expected_source || op.expected_source || op.old_text || '');
-          const next = String(op.source || op.new_source || op.new_text || '');
-          if (p && (expected || next)) {
-            const oldList = expected ? expected.split('\n') : [];
-            const newList = next ? next.split('\n') : [];
-            const oldLines = oldList.map((l) => `-${l}`).join('\n');
-            const newLines = newList.map((l) => `+${l}`).join('\n');
-            const chunk = `--- a/${p}\n+++ b/${p}\n@@ -1,${oldList.length} +1,${newList.length} @@\n${oldLines}${oldLines && newLines ? '\n' : ''}${newLines}`;
-            diffAccumulator += (diffAccumulator ? '\n' : '') + chunk;
-            const file = filesMap.get(p);
-            if (file && !file.diff) file.diff = chunk;
-          }
-        }
-      }
-    }
-
-    return { editedFiles: Array.from(filesMap.values()), rawDiff: diffAccumulator };
-  }, [assistant, diffTrace]);
+  const { files: editedFiles, rawDiff } = useMemo(() => assistant ? collectTurnDiff(diffTrace) : EMPTY_TURN_DIFF, [assistant, diffTrace]);
+  const screenshots = useMemo(() => assistant ? collectToolScreenshots(trace) : null, [assistant, trace]);
 
   const copySummary = async () => {
     if (!canCopy) return;
@@ -455,6 +383,9 @@ function MessageView({
           )}
         </div>
       )}
+      {screenshots && screenshots.shots.length > 0 && (
+        <ToolScreenshots sessionId={message.sessionId} shots={screenshots.shots} total={screenshots.total} onOpenLightbox={onOpenLightbox} />
+      )}
       {live && <div className="message-run-status"><WorkDuration id={message.id} active startedAt={startedAtRef.current} /></div>}
       {editedFiles.length > 0 && (
         <div
@@ -462,7 +393,7 @@ function MessageView({
           tabIndex={0}
           className="turn-diff-card"
           aria-label={`Inspect ${editedFiles.length} modified ${editedFiles.length === 1 ? 'file' : 'files'}`}
-          title="Click to view code changes in split diff viewer"
+          title="Click to inspect code changes"
           onClick={() => onInspectDiff?.(editedFiles, rawDiff)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {

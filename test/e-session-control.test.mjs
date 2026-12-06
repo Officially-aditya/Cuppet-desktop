@@ -24,18 +24,24 @@ test('session fork copies durable transcript and project binding without cloning
     const db = new ConversationDatabase(path);
     db.createProject({ id: 'p1', name: 'Project', canonicalPath: join(dir, 'project') });
     db.createSession({ id: 'source', projectId: 'p1', title: 'Original' });
-    db.appendMessage({ id: 'u1', sessionId: 'source', role: 'user', content: 'Implement the migration.' });
-    db.appendMessage({ id: 'a1', sessionId: 'source', role: 'assistant', content: 'Working on it.' });
+    const attachments = [{ id: 'img1', name: 'diagram.png', mime: 'image/png', size: 42 }];
+    db.appendMessage({ id: 'u1', sessionId: 'source', role: 'user', content: 'Implement the migration.', attachments, now: 1_000 });
+    db.appendMessage({ id: 'a1', sessionId: 'source', role: 'assistant', content: 'Working on it.', status: 'streaming', now: 2_000 });
+    db.updateMessage('a1', { status: 'complete', now: 3_000 });
     db.createToolExecution({ id: 'tool1', sessionId: 'source', callId: 'call1', toolName: 'workspace_write', argumentsJson: '{"path":"a.txt"}' });
     db.finishToolExecution('tool1', { status: 'complete', output: 'Wrote file.', permissionSource: 'once' });
 
-    const forked = db.forkSession({ sourceSessionId: 'source', id: 'fork' });
+    const forked = db.forkSession({ sourceSessionId: 'source', id: 'fork', now: 9_000 });
     const source = db.getSession('source');
     const target = db.getSession('fork');
 
     assert.equal(target.projectId, 'p1');
     assert.equal(target.title, 'Original (fork)');
     assert.deepEqual(target.messages.map((message) => [message.role, message.content, message.status]), source.messages.map((message) => [message.role, message.content, message.status]));
+    assert.deepEqual(target.messages.map((message) => [message.createdAt, message.updatedAt]), [[1_000, 1_000], [2_000, 3_000]]);
+    assert.equal(target.updatedAt, 9_000);
+    assert.deepEqual(target.messages[0].attachments, attachments);
+    assert.equal(target.messages[1].attachments, undefined);
     assert.equal(target.toolExecutions.length, 0);
     assert.equal(source.toolExecutions.length, 1);
     assert.notEqual(forked.messageMap.u1, 'u1');

@@ -87,6 +87,11 @@
   background: var(--glass-pill-hover);
 }
 
+.diff-action-button.active {
+  background: var(--surface-active);
+  color: var(--text-main);
+}
+
 .diff-action-button.copied {
   color: var(--diff-add);
 }
@@ -183,6 +188,11 @@
 .diff-file-status-badge.deleted {
   background: var(--diff-del-bg);
   color: var(--diff-del);
+}
+
+.diff-file-status-badge.renamed {
+  background: var(--accent-soft);
+  color: var(--text-main);
 }
 
 .diff-file-name {
@@ -329,6 +339,174 @@
 
 .diff-line.del .diff-line-sign {
   color: var(--diff-del);
+}
+
+/* Syntax highlighting inside diff lines and split diff mode. */
+.diff-line-text .hljs-comment,
+.diff-line-text .hljs-quote,
+.diff-line-text .hljs-meta { color: var(--md-hl-comment); }
+
+.diff-line-text .hljs-keyword,
+.diff-line-text .hljs-selector-tag,
+.diff-line-text .hljs-literal,
+.diff-line-text .hljs-doctag,
+.diff-line-text .hljs-template-tag,
+.diff-line-text .hljs-template-variable { color: var(--md-hl-keyword); }
+
+.diff-line-text .hljs-string,
+.diff-line-text .hljs-regexp,
+.diff-line-text .hljs-meta .hljs-string { color: var(--md-hl-string); }
+
+.diff-line-text .hljs-number,
+.diff-line-text .hljs-symbol,
+.diff-line-text .hljs-bullet,
+.diff-line-text .hljs-attr,
+.diff-line-text .hljs-attribute,
+.diff-line-text .hljs-selector-attr,
+.diff-line-text .hljs-selector-pseudo { color: var(--md-hl-number); }
+
+.diff-line-text .hljs-title,
+.diff-line-text .hljs-section,
+.diff-line-text .hljs-selector-id,
+.diff-line-text .hljs-selector-class { color: var(--md-hl-title); }
+
+.diff-line-text .hljs-built_in,
+.diff-line-text .hljs-type,
+.diff-line-text .hljs-variable,
+.diff-line-text .hljs-params { color: var(--md-hl-type); }
+
+.diff-line-text .hljs-tag,
+.diff-line-text .hljs-name { color: var(--md-hl-tag); }
+
+.diff-hunk-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diff-hunk-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-hunk-cite {
+  flex: 0 0 auto;
+  height: 18px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text-secondary);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 10.5px;
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity .12s ease, background .12s ease, color .12s ease;
+}
+
+.diff-hunk-block:hover .diff-hunk-cite,
+.diff-hunk-anchor:focus-within .diff-hunk-cite {
+  opacity: 1;
+}
+
+.diff-hunk-cite:hover {
+  background: var(--surface-hover);
+  color: var(--text-main);
+}
+
+.diff-split-rows {
+  min-width: max(100%, 620px);
+}
+
+.diff-split-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.diff-split-cell {
+  display: grid;
+  grid-template-columns: 42px 18px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 22px;
+  color: var(--text-main);
+}
+
+.diff-split-cell:first-child {
+  border-right: 1px solid var(--line);
+}
+
+.diff-split-cell.empty {
+  background: color-mix(in srgb, var(--surface-inset) 55%, transparent);
+}
+
+.diff-split-cell.add {
+  background: var(--diff-add-bg);
+}
+
+.diff-split-cell.del {
+  background: var(--diff-del-bg);
+}
+
+.diff-split-num {
+  padding: 0 6px;
+  text-align: right;
+  user-select: none;
+  background: var(--bg-deep-obsidian);
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-split-cell.add .diff-split-num {
+  background: var(--diff-add-gutter);
+  color: var(--diff-add);
+}
+
+.diff-split-cell.del .diff-split-num {
+  background: var(--diff-del-gutter);
+  color: var(--diff-del);
+}
+
+.diff-split-sign {
+  text-align: center;
+  user-select: none;
+}
+
+.diff-split-cell.add .diff-split-sign {
+  color: var(--diff-add);
+}
+
+.diff-split-cell.del .diff-split-sign {
+  color: var(--diff-del);
+}
+
+.diff-view-toggle {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-2);
+}
+
+.diff-view-toggle button {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.diff-view-toggle button.active {
+  background: var(--surface-active);
+  color: var(--text-main);
 }
 
 .diff-empty-state {

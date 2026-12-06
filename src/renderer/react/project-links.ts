@@ -16,12 +16,26 @@ type LinkLike = {
   href?: string;
 };
 
+export const WORKSPACE_OPEN_LINK_EVENT = 'cuppet:open-in-workspace';
+
+export type WorkspaceOpenLinkDetail =
+  | { type: 'file'; projectId: string; path: string; line?: number }
+  | { type: 'browser'; projectId: string | null | undefined; url: string };
+
 const LINK_SELECTOR = '[data-cuppet-project-file], [data-cuppet-external]';
 const PROJECT_FILE_SELECTOR = '[data-cuppet-project-file]';
 
 /** Drops a trailing :line, :line:column or :line-line range from a path reference. */
 export function stripLineSuffix(value: string) {
   return String(value).trim().replace(/:(?:\d+)(?::\d+)?(?:-\d+(?::\d+)?)?$/, '');
+}
+
+/** Extracts the first line number from a trailing :line, :line:column or :line-line suffix, if present. */
+export function extractLineSuffix(value: string): number | undefined {
+  const match = String(value).trim().match(/:(\d+)(?::\d+)?(?:-\d+(?::\d+)?)?$/);
+  if (!match) return undefined;
+  const line = Number(match[1]);
+  return Number.isSafeInteger(line) && line > 0 ? line : undefined;
 }
 
 /** Runs a native-bridge call, swallowing both synchronous throws and rejected promises. */
@@ -32,6 +46,14 @@ function attempt(call: () => unknown) {
 function closestLink(target: unknown, selector: string): LinkLike | null {
   const node = target as LinkLike | null | undefined;
   return node && typeof node.closest === 'function' ? node.closest(selector) : null;
+}
+
+function tryOpenInWorkspace(detail: WorkspaceOpenLinkDetail): boolean {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
+    return false;
+  }
+  const event = new CustomEvent<WorkspaceOpenLinkDetail>(WORKSPACE_OPEN_LINK_EVENT, { cancelable: true, detail });
+  return !window.dispatchEvent(event);
 }
 
 /** True when the event target is, or sits inside, a project file reference. */
@@ -50,11 +72,21 @@ export function openChatLink(projectId: string | null | undefined, target: unkno
 
   if (element.hasAttribute('data-cuppet-external')) {
     const href = element.href || element.getAttribute('href') || '';
-    if (href) attempt(() => native.openExternal?.(href));
+    if (href) {
+      if (!tryOpenInWorkspace({ type: 'browser', projectId, url: href })) {
+        attempt(() => native.openExternal?.(href));
+      }
+    }
     return true;
   }
 
-  const path = element.getAttribute('data-cuppet-project-file');
-  if (path && projectId) attempt(() => native.openProjectFile?.(projectId, stripLineSuffix(path)));
+  const raw = element.getAttribute('data-cuppet-project-file');
+  if (raw && projectId) {
+    const path = stripLineSuffix(raw);
+    const line = extractLineSuffix(raw);
+    if (!tryOpenInWorkspace({ type: 'file', projectId, path, ...(line ? { line } : {}) })) {
+      attempt(() => native.openProjectFile?.(projectId, path));
+    }
+  }
   return true;
 }

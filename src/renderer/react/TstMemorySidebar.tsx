@@ -1,11 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+// Mirrors appearance.ts so VM-based unit tests can load this module standalone.
+const APPEARANCE_CHANGED_EVENT = 'cuppet:appearance-changed';
+
 type EditedFile = {
   path: string;
   tool?: string;
   updatedAt?: number;
   mutationId?: string | null;
   executionId?: string | null;
+};
+
+type MemoryRecordItem = {
+  id?: string;
+  key: string;
+  value: string;
+  scope?: 'session' | 'project' | 'global' | string;
+  pinned?: boolean;
+  stale?: boolean;
+  verified?: boolean;
+  createdAt?: number;
+  file_hashes?: Record<string, string>;
+};
+
+type Pe3Summary = {
+  enabled?: boolean;
+  reason?: string;
+  agents?: unknown[];
+  stats?: { localizationHits?: number; localizationQueries?: number };
 };
 
 type GraphStats = {
@@ -43,9 +65,15 @@ type GraphEdge = { from: string; to: string };
 type Props = {
   sessionId: string | null;
   projectName?: string | null;
+  composerTargetId?: string | null;
   running?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** `embedded` fills a host container such as the workspace panel, which owns closing. */
+  variant?: 'floating' | 'embedded';
+  onRevealInFiles?: (path: string) => void;
+  onOpenInChanges?: (path: string) => void;
+  onToast?: (message: unknown) => void;
 };
 
 const MAX_GRAPH_FILES = 180;
@@ -59,8 +87,22 @@ const GRAPH_COLUMN_GAP = 172;
 const GRAPH_ROW_GAP = 30;
 const GRAPH_LABEL_WIDTH = 148;
 
-export function TstMemorySidebar({ sessionId, projectName, running = false, open: openProp, onOpenChange }: Props) {
+export function TstMemorySidebar({
+  sessionId,
+  projectName,
+  composerTargetId = null,
+  running = false,
+  open: openProp,
+  onOpenChange,
+  variant = 'floating',
+  onRevealInFiles,
+  onOpenInChanges,
+  onToast,
+}: Props) {
+  const embedded = variant === 'embedded';
   const [snapshot, setSnapshot] = useState<MemoryGraphSnapshot | null>(null);
+  const [memories, setMemories] = useState<{ available: boolean; records: MemoryRecordItem[]; reason?: string }>({ available: true, records: [] });
+  const [pe3, setPe3] = useState<Pe3Summary | null>(null);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = openProp ?? uncontrolledOpen;
   const setOpen = useCallback((value: boolean | ((current: boolean) => boolean)) => {
@@ -70,20 +112,50 @@ export function TstMemorySidebar({ sessionId, projectName, running = false, open
   }, [onOpenChange, openProp, uncontrolledOpen]);
   const [loading, setLoading] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [subView, setSubView] = useState<'memories' | 'index'>('memories');
+  const [showGraphMap, setShowGraphMap] = useState(false);
+  const [memorySearch, setMemorySearch] = useState('');
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [newKey, setNewKey] = useState('');
+  const [newValue, setNewValue] = useState('');
+  const [newScope, setNewScope] = useState<'project' | 'session' | 'global'>('project');
+  const [newPinned, setNewPinned] = useState(false);
+  const [savingMemory, setSavingMemory] = useState(false);
 
   const refresh = useCallback(async (quiet = false) => {
     if (!sessionId) {
       setSnapshot(null);
+      setMemories({ available: true, records: [] });
+      setPe3(null);
       return;
     }
     if (!quiet) setLoading(true);
     try {
-      const graph = await window.cuppet.cognitive.memoryGraph(sessionId).catch((error: unknown) => ({ available: false, reason: cleanError(error), files: [], editedFiles: [] }));
+      const [graph, queryRes, pe3Res] = await Promise.all([
+        window.cuppet.cognitive.memoryGraph(sessionId).catch((error: unknown) => ({ available: false, reason: cleanError(error), files: [], editedFiles: [] })),
+        embedded && window.cuppet.cognitive?.memoryQuery
+          ? window.cuppet.cognitive.memoryQuery(sessionId, { query: '', limit: 60 }).catch((error: unknown) => ({ available: false, records: [], reason: cleanError(error) }))
+          : Promise.resolve({ available: true, records: [] }),
+        embedded && window.cuppet.pe3?.status
+          ? window.cuppet.pe3.status(sessionId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setSnapshot(graph && typeof graph === 'object' ? graph : { available: false, reason: 'TST graph returned an invalid snapshot', files: [], editedFiles: [] });
+      if (embedded && queryRes && typeof queryRes === 'object') {
+        const list = Array.isArray((queryRes as { records?: unknown[] }).records) ? (queryRes as { records: MemoryRecordItem[] }).records : [];
+        setMemories({
+          available: (queryRes as { available?: boolean }).available !== false,
+          records: list.filter((item) => item && typeof item.key === 'string'),
+          reason: typeof (queryRes as { reason?: unknown }).reason === 'string' ? (queryRes as { reason: string }).reason : undefined,
+        });
+      }
+      if (embedded && pe3Res && typeof pe3Res === 'object') {
+        setPe3(pe3Res as Pe3Summary);
+      }
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [sessionId]);
+  }, [embedded, sessionId]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,7 +165,7 @@ export function TstMemorySidebar({ sessionId, projectName, running = false, open
 
   useEffect(() => {
     if (!sessionId || !open) return;
-    const interval = window.setInterval(() => void refresh(true), running ? 1800 : 7500);
+    const interval = window.setInterval(() => void refresh(true), running ? 2200 : 8000);
     return () => window.clearInterval(interval);
   }, [open, refresh, running, sessionId]);
 
@@ -103,7 +175,7 @@ export function TstMemorySidebar({ sessionId, projectName, running = false, open
     const unsubscribe = window.cuppet.onEvent((event: any) => {
       if (!event || (event.sessionId && event.sessionId !== sessionId)) return;
       const type = String(event.type ?? '');
-      if (!type.includes('tool') && !type.includes('mutation') && !type.includes('graph') && type !== 'message.completed') return;
+      if (!type.includes('tool') && !type.includes('mutation') && !type.includes('graph') && !type.includes('memory') && type !== 'message.completed') return;
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => void refresh(true), 180);
     });
@@ -113,13 +185,333 @@ export function TstMemorySidebar({ sessionId, projectName, running = false, open
     };
   }, [open, refresh, sessionId]);
 
-  if (!sessionId || !open) return null;
+  const saveMemory = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const key = newKey.trim();
+    const value = newValue.trim();
+    if (!sessionId || !key || !value || savingMemory) return;
+    setSavingMemory(true);
+    try {
+      await window.cuppet.commands.execute(sessionId, {
+        id: 'cuppet.memory.remember',
+        input: { key, value, scope: newScope, pinned: newPinned },
+      });
+      setNewKey('');
+      setNewValue('');
+      setNewPinned(false);
+      setComposerOpen(false);
+      onToast?.(`Saved memory "${key}"`);
+      await refresh(true);
+    } catch (error) {
+      onToast?.(cleanError(error));
+    } finally {
+      setSavingMemory(false);
+    }
+  };
+
+  const forgetMemory = async (key: string) => {
+    if (!sessionId || !key) return;
+    try {
+      await window.cuppet.commands.execute(sessionId, { id: 'cuppet.memory.forget', input: { key } });
+      onToast?.(`Removed memory "${key}"`);
+      await refresh(true);
+    } catch (error) {
+      onToast?.(cleanError(error));
+    }
+  };
+
+  const citeMemory = (item: MemoryRecordItem) => {
+    if (!composerTargetId || typeof window === 'undefined' || typeof CustomEvent !== 'function') return;
+    const detail = { sessionId: composerTargetId, attachments: [], text: `Memory (${item.key}):\n${item.value}`, result: 'unavailable' };
+    window.dispatchEvent(new CustomEvent('cuppet:composer-attach', { detail }));
+    if (detail.result === 'attached') onToast?.(`Added memory "${item.key}" to chat`);
+    else if (detail.result === 'unavailable') onToast?.('Open the chat composer to add context.');
+  };
+
+  if (!open) return null;
+  if (!embedded && !sessionId) return null;
 
   const files = Array.isArray(snapshot?.files) ? snapshot!.files! : [];
   const edits = Array.isArray(snapshot?.editedFiles) ? snapshot!.editedFiles! : [];
   const recent = [...edits].sort((a, b) => Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0)).slice(0, 5);
   const selected = selectedPath && selectedPath !== ROOT_NODE_PATH ? edits.find((item) => normalizePath(item.path) === normalizePath(selectedPath)) : null;
   const indexing = snapshot?.graph?.progress;
+  const searchNeedle = memorySearch.trim().toLowerCase();
+  const filteredMemories = searchNeedle
+    ? memories.records.filter((item) => item.key.toLowerCase().includes(searchNeedle) || item.value.toLowerCase().includes(searchNeedle))
+    : memories.records;
+
+  if (embedded) {
+    return (
+      <aside className="memory-sidebar memory-sidebar-embedded" aria-label="Memory">
+        {!sessionId ? (
+          <div className="memory-graph-empty">
+            <MemoryIcon />
+            <strong>Start a chat to access Memory</strong>
+            <span>Saved project conventions, session notes, and indexed semantic context will appear here once a chat session exists.</span>
+          </div>
+        ) : (
+          <>
+            <div className="memory-panel-toolbar">
+              <div className="memory-segmented" role="tablist" aria-label="Memory views">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subView === 'memories'}
+                  className={`memory-segmented-btn${subView === 'memories' ? ' active' : ''}`}
+                  onClick={() => setSubView('memories')}
+                >
+                  Memories
+                  {memories.records.length > 0 && <span className="memory-pill-count">{memories.records.length}</span>}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subView === 'index'}
+                  className={`memory-segmented-btn${subView === 'index' ? ' active' : ''}`}
+                  onClick={() => setSubView('index')}
+                >
+                  Semantic index
+                </button>
+              </div>
+              <div className="memory-toolbar-right">
+                {subView === 'memories' && (
+                  <button
+                    type="button"
+                    className={`memory-add-btn${composerOpen ? ' active' : ''}`}
+                    aria-expanded={composerOpen}
+                    onClick={() => setComposerOpen((v) => !v)}
+                  >
+                    + Remember
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="changes-icon-button"
+                  title="Refresh memory"
+                  aria-label="Refresh memory"
+                  onClick={() => void refresh()}
+                >
+                  <RefreshIcon spinning={loading} />
+                </button>
+              </div>
+            </div>
+
+            {subView === 'memories' ? (
+              <div className="memory-panel-scroll">
+                {composerOpen && (
+                  <form className="memory-compose-card" onSubmit={(event) => void saveMemory(event)}>
+                    <input
+                      type="text"
+                      className="memory-compose-input"
+                      placeholder="Memory key (e.g. build-command, style-guide)"
+                      value={newKey}
+                      maxLength={240}
+                      onChange={(e) => setNewKey(e.target.value)}
+                      required
+                    />
+                    <textarea
+                      className="memory-compose-textarea"
+                      placeholder="What should Cuppet remember for this project or chat?"
+                      rows={3}
+                      value={newValue}
+                      maxLength={4000}
+                      onChange={(e) => setNewValue(e.target.value)}
+                      required
+                    />
+                    <div className="memory-compose-footer">
+                      <div className="memory-segmented" role="group" aria-label="Memory scope">
+                        {(['project', 'session', 'global'] as const).map((scopeOption) => (
+                          <button
+                            key={scopeOption}
+                            type="button"
+                            className={`memory-segmented-btn${newScope === scopeOption ? ' active' : ''}`}
+                            aria-pressed={newScope === scopeOption}
+                            onClick={() => setNewScope(scopeOption)}
+                          >
+                            {scopeOption === 'session' ? 'Chat' : scopeOption === 'project' ? 'Project' : 'Global'}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="memory-pin-toggle">
+                        <input type="checkbox" checked={newPinned} onChange={(e) => setNewPinned(e.target.checked)} />
+                        <span>Pin</span>
+                      </label>
+                      <button type="submit" className="memory-save-btn" disabled={savingMemory || !newKey.trim() || !newValue.trim()}>
+                        {savingMemory ? 'Saving…' : 'Save'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="memory-filter-bar">
+                  <input
+                    type="search"
+                    className="memory-filter-input"
+                    placeholder="Filter saved memories…"
+                    aria-label="Filter saved memories"
+                    value={memorySearch}
+                    onChange={(e) => setMemorySearch(e.target.value)}
+                  />
+                </div>
+
+                {!memories.available && memories.reason && (
+                  <div className="memory-inline-notice">{memories.reason}</div>
+                )}
+
+                {filteredMemories.length > 0 ? (
+                  <div className="memory-cards">
+                    {filteredMemories.map((record, index) => {
+                      const refPaths = Object.keys(record.file_hashes ?? {});
+                      const scopeLabel = record.scope === 'session' ? 'Chat' : record.scope === 'global' ? 'Global' : 'Project';
+                      return (
+                        <article key={record.id ?? `${record.key}:${index}`} className={`memory-card${record.pinned ? ' pinned' : ''}${record.stale ? ' stale' : ''}`}>
+                          <div className="memory-card-top">
+                            <span className="memory-card-key" title={record.key}>{record.key}</span>
+                            <span className="memory-card-badges">
+                              <span className="memory-scope-badge">{scopeLabel}</span>
+                              {record.pinned && <span className="memory-scope-badge accent">Pinned</span>}
+                              {record.stale && <span className="memory-scope-badge warn">Stale</span>}
+                            </span>
+                          </div>
+                          <p className="memory-card-value">{record.value}</p>
+                          <div className="memory-card-actions">
+                            {refPaths.slice(0, 2).map((refPath) => (
+                              onRevealInFiles ? (
+                                <button key={refPath} type="button" className="memory-card-chip" onClick={() => onRevealInFiles(normalizePath(refPath))}>
+                                  {leafName(refPath)}
+                                </button>
+                              ) : null
+                            ))}
+                            <span className="memory-card-spacer" />
+                            {composerTargetId && (
+                              <button type="button" className="memory-card-action" onClick={() => citeMemory(record)}>
+                                Add to chat
+                              </button>
+                            )}
+                            <button type="button" className="memory-card-action danger" onClick={() => void forgetMemory(record.key)}>
+                              Forget
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="memory-empty-state">
+                    <MemoryIcon />
+                    <strong>{searchNeedle ? 'No matching memories' : 'No saved memories yet'}</strong>
+                    <span>
+                      {searchNeedle
+                        ? 'Try a different filter or clear search.'
+                        : 'Save conventions, architecture notes, or use /remember in chat. Files belong in the Files tab; Memory tracks durable context.'}
+                    </span>
+                    {!searchNeedle && !composerOpen && (
+                      <button type="button" className="memory-save-btn" onClick={() => setComposerOpen(true)}>
+                        Remember a project note
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {recent.length > 0 && (
+                  <section className="memory-activity-section memory-embedded-activity">
+                    <div className="memory-section-heading">
+                      <span>Recent session mutations</span>
+                      {running ? <span className="memory-live"><i /> live</span> : null}
+                    </div>
+                    <div className="memory-activity-list">
+                      {recent.map((item, index) => (
+                        <button
+                          type="button"
+                          key={`${item.mutationId ?? item.path}:${index}`}
+                          className="memory-activity-item"
+                          onClick={() => onOpenInChanges ? onOpenInChanges(normalizePath(item.path)) : onRevealInFiles?.(normalizePath(item.path))}
+                        >
+                          <span className="memory-activity-pulse" />
+                          <span className="memory-activity-copy">
+                            <strong title={item.path}>{leafName(item.path)}</strong>
+                            <small>{humanTool(item.tool || 'edit')} · {relativeTime(item.updatedAt ?? 0)}</small>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </div>
+            ) : (
+              <div className="memory-panel-scroll">
+                <div className="memory-metric-grid">
+                  <div className="memory-metric-card">
+                    <span className="memory-metric-label">Indexed files</span>
+                    <strong className="memory-metric-value">{snapshot?.graph?.files ?? files.length}</strong>
+                  </div>
+                  <div className="memory-metric-card">
+                    <span className="memory-metric-label">Symbols</span>
+                    <strong className="memory-metric-value">{snapshot?.graph?.symbols ?? 0}</strong>
+                  </div>
+                  <div className="memory-metric-card">
+                    <span className="memory-metric-label">Modules</span>
+                    <strong className="memory-metric-value">{snapshot?.graph?.modules ?? 0}</strong>
+                  </div>
+                  <div className="memory-metric-card">
+                    <span className="memory-metric-label">Edges</span>
+                    <strong className="memory-metric-value">{snapshot?.graph?.edges ?? 0}</strong>
+                  </div>
+                </div>
+
+                <div className="memory-status-card">
+                  <div className="memory-status-row">
+                    <span>Indexer state</span>
+                    <span className={`memory-scope-badge ${indexing?.complete ? 'ready' : 'accent'}`}>
+                      {indexing?.complete ? 'Indexed' : snapshot?.available === false ? 'Unavailable' : 'Indexing'}
+                    </span>
+                  </div>
+                  {pe3 && (
+                    <div className="memory-status-row">
+                      <span>Context router (PE3)</span>
+                      <span className="memory-status-meta">
+                        {pe3.enabled === false
+                          ? (pe3.reason || 'Disabled')
+                          : `${Array.isArray(pe3.agents) ? pe3.agents.length : 1} agents · ${pe3.stats?.localizationHits ?? 0} semantic hits`}
+                      </span>
+                    </div>
+                  )}
+                  <div className="memory-status-actions">
+                    <button
+                      type="button"
+                      className="memory-card-action"
+                      onClick={() => setShowGraphMap((v) => !v)}
+                    >
+                      {showGraphMap ? 'Hide structure canvas' : 'Show structure canvas'}
+                    </button>
+                  </div>
+                </div>
+
+                {showGraphMap && (
+                  <div className="memory-graph-stage memory-graph-stage-inline">
+                    {files.length || edits.length ? (
+                      <MemoryGraphCanvas
+                        files={files.length > 0 ? files : edits.map((e) => e.path)}
+                        edits={edits}
+                        selectedPath={selectedPath}
+                        onSelect={setSelectedPath}
+                        onOpenFile={onRevealInFiles}
+                      />
+                    ) : (
+                      <div className="memory-graph-empty">
+                        <span>No indexed nodes loaded yet.</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </aside>
+    );
+  }
 
   return (
     <aside className="memory-sidebar" aria-label="TST memory graph">
@@ -145,33 +537,52 @@ export function TstMemorySidebar({ sessionId, projectName, running = false, open
         <span><strong>{snapshot?.graph?.files ?? files.length}</strong> files</span>
         <span><strong>{snapshot?.graph?.symbols ?? 0}</strong> symbols</span>
         <span className={indexing?.complete ? 'ready' : 'indexing'}>{indexing?.complete ? 'Indexed' : 'Indexing'}</span>
+        {embedded && (
+          <button
+            type="button"
+            className="changes-icon-button memory-embedded-refresh"
+            title="Refresh memory graph"
+            aria-label="Refresh memory graph"
+            onClick={() => void refresh()}
+          >
+            <RefreshIcon spinning={loading} />
+          </button>
+        )}
       </div>
 
       <div className="memory-graph-stage">
-        <button
-          type="button"
-          className="memory-floating-close-button"
-          aria-label="Close project graph"
-          title="Close project graph"
-          onClick={() => setOpen(false)}
-        >
-          ×
-        </button>
+        {!embedded && (
+          <button
+            type="button"
+            className="memory-floating-close-button"
+            aria-label="Close project graph"
+            title="Close project graph"
+            onClick={() => setOpen(false)}
+          >
+            ×
+          </button>
+        )}
         {snapshot?.available === false && !edits.length ? (
           <div className="memory-graph-empty">
             <MemoryIcon />
             <strong>TST graph unavailable</strong>
             <span>{snapshot.reason || 'Open a project-bound chat to visualize memory.'}</span>
-            <button type="button" className="memory-dismiss-btn" onClick={() => setOpen(false)}>Close graph</button>
+            {!embedded && <button type="button" className="memory-dismiss-btn" onClick={() => setOpen(false)}>Close graph</button>}
           </div>
         ) : files.length || edits.length ? (
-          <MemoryGraphCanvas files={files.length > 0 ? files : edits.map((e) => e.path)} edits={edits} selectedPath={selectedPath} onSelect={setSelectedPath} />
+          <MemoryGraphCanvas
+            files={files.length > 0 ? files : edits.map((e) => e.path)}
+            edits={edits}
+            selectedPath={selectedPath}
+            onSelect={setSelectedPath}
+            onOpenFile={onRevealInFiles}
+          />
         ) : (
           <div className="memory-graph-empty">
             <MemoryIcon />
             <strong>{loading ? 'Loading project memory…' : 'Building project memory…'}</strong>
             <span>Nodes appear as TST indexes files and Cuppet touches the workspace.</span>
-            <button type="button" className="memory-dismiss-btn" onClick={() => setOpen(false)}>Close graph</button>
+            {!embedded && <button type="button" className="memory-dismiss-btn" onClick={() => setOpen(false)}>Close graph</button>}
           </div>
         )}
         <div className="memory-graph-legend" aria-hidden="true">
@@ -183,7 +594,31 @@ export function TstMemorySidebar({ sessionId, projectName, running = false, open
 
       {selectedPath && (
         <div className="memory-node-inspector">
-          <div className="memory-inspector-label">Selected node</div>
+          <div className="memory-inspector-header">
+            <div className="memory-inspector-label">Selected node</div>
+            {selectedPath !== ROOT_NODE_PATH && (onRevealInFiles || (selected && onOpenInChanges)) && (
+              <div className="memory-inspector-actions">
+                {onRevealInFiles && (
+                  <button
+                    type="button"
+                    className="memory-inspector-action"
+                    onClick={() => onRevealInFiles(normalizePath(selectedPath))}
+                  >
+                    Open in Files
+                  </button>
+                )}
+                {selected && onOpenInChanges && (
+                  <button
+                    type="button"
+                    className="memory-inspector-action"
+                    onClick={() => onOpenInChanges(normalizePath(selectedPath))}
+                  >
+                    Changes
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
           <strong title={displayGraphPath(selectedPath)}>{displayGraphPath(selectedPath)}</strong>
           <div className="memory-inspector-meta">
             {selected?.updatedAt ? <span>Edited {relativeTime(selected.updatedAt)}</span> : <span>Indexed by TST</span>}
@@ -217,12 +652,65 @@ export function TstMemorySidebar({ sessionId, projectName, running = false, open
   );
 }
 
-function MemoryGraphCanvas({ files, edits, selectedPath, onSelect }: { files: string[]; edits: EditedFile[]; selectedPath: string | null; onSelect: (path: string | null) => void }) {
+type GraphTheme = {
+  light: boolean;
+  edge: string;
+  edgeHighlight: string;
+  edgeDrag: string;
+  nodeFile: string;
+  nodeGroup: string;
+  nodeRoot: string;
+  nodeActive: string;
+  nodeSelected: string;
+  label: string;
+  labelActive: string;
+  labelSelected: string;
+  ringSelected: string;
+  ringHover: string;
+  tooltipBg: string;
+  tooltipBorder: string;
+  tooltipText: string;
+};
+
+function readGraphTheme(): GraphTheme {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  const light = root?.dataset?.theme === 'light';
+  const styles = root && typeof getComputedStyle === 'function' ? getComputedStyle(root) : null;
+  const val = (name: string, fallback: string) => styles?.getPropertyValue(name).trim() || fallback;
+  const accent = val('--accent', light ? '#2256ab' : '#91baff');
+  const text = val('--text', light ? '#1d2b3f' : '#edf1f7');
+  const textSecondary = val('--text-secondary', light ? '#3e5068' : '#c4cedc');
+  const muted = val('--muted', light ? '#526174' : '#a6b2c4');
+  const panel = val('--panel', light ? '#ffffff' : '#24262b');
+  const line = val('--line', light ? '#c4ccd8' : '#454e5c');
+  return {
+    light,
+    edge: light ? 'rgba(82, 97, 116, .32)' : 'rgba(145, 161, 190, .24)',
+    edgeHighlight: accent,
+    edgeDrag: accent,
+    nodeFile: muted,
+    nodeGroup: textSecondary,
+    nodeRoot: text,
+    nodeActive: accent,
+    nodeSelected: text,
+    label: textSecondary,
+    labelActive: accent,
+    labelSelected: text,
+    ringSelected: text,
+    ringHover: accent,
+    tooltipBg: panel,
+    tooltipBorder: line,
+    tooltipText: text,
+  };
+}
+
+function MemoryGraphCanvas({ files, edits, selectedPath, onSelect, onOpenFile }: { files: string[]; edits: EditedFile[]; selectedPath: string | null; onSelect: (path: string | null) => void; onOpenFile?: (path: string) => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [expandedPaths, setExpandedPaths] = useState(() => new Set([ROOT_NODE_PATH]));
   const scene = useMemo(() => buildScene(files, edits, expandedPaths), [files, edits, expandedPaths]);
   const sceneRef = useRef(scene);
   const selectedRef = useRef(selectedPath);
+  const themeRef = useRef<GraphTheme>(readGraphTheme());
   const zoomRef = useRef(1);
   const [zoomDisplay, setZoomDisplay] = useState(100);
   const panRef = useRef({ x: 0, y: 0 });
@@ -296,8 +784,13 @@ function MemoryGraphCanvas({ files, edits, selectedPath, onSelect }: { files: st
       }
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
+    const syncTheme = () => { themeRef.current = readGraphTheme(); };
+    syncTheme();
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
+    const themeObserver = new MutationObserver(syncTheme);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    window.addEventListener(APPEARANCE_CHANGED_EVENT, syncTheme);
     resize();
 
     const render = (now: number) => {
@@ -313,6 +806,7 @@ function MemoryGraphCanvas({ files, edits, selectedPath, onSelect }: { files: st
         hoveredNodeIdRef.current,
         projectedRef,
         now,
+        themeRef.current,
       );
       frame = requestAnimationFrame(render);
     };
@@ -320,6 +814,8 @@ function MemoryGraphCanvas({ files, edits, selectedPath, onSelect }: { files: st
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      themeObserver.disconnect();
+      window.removeEventListener(APPEARANCE_CHANGED_EVENT, syncTheme);
     };
   }, []);
 
@@ -510,6 +1006,20 @@ function MemoryGraphCanvas({ files, edits, selectedPath, onSelect }: { files: st
         className="memory-graph-canvas"
         aria-label="Project tree. Click folders to expand or collapse; drag to pan and scroll to zoom."
         onContextMenu={(e) => e.preventDefault()}
+        onDoubleClick={(event) => {
+          if (!onOpenFile) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          const px = event.clientX - rect.left;
+          const py = event.clientY - rect.top;
+          for (const item of [...projectedRef.current].reverse()) {
+            const distance = Math.hypot(item.x - px, item.y - py);
+            const onLabel = item.labelWidth > 0 && px >= item.x + 10 && px <= item.x + 10 + item.labelWidth && Math.abs(py - item.y) <= 9;
+            if ((distance <= Math.max(NODE_CLICK_RADIUS, item.r + 7) || onLabel) && item.node.kind === 'file') {
+              onOpenFile(normalizePath(item.node.path));
+              break;
+            }
+          }
+        }}
         onWheel={wheel}
         onPointerDown={pointerDown}
         onPointerMove={pointerMove}
@@ -666,6 +1176,7 @@ function drawScene(
   hoveredNodeId: string | null,
   projectedRef: React.MutableRefObject<Array<{ node: GraphNode; x: number; y: number; r: number; labelWidth: number }>>,
   now: number,
+  theme: GraphTheme = readGraphTheme(),
 ) {
   context.clearRect(0, 0, width, height);
   const view = getGraphView(scene, width, height, zoom, pan);
@@ -698,10 +1209,10 @@ function drawScene(
     context.lineTo(elbowX, to.y);
     context.lineTo(to.x, to.y);
     context.strokeStyle = isDraggedEdge
-      ? 'rgba(121, 215, 255, .85)'
+      ? theme.edgeDrag
       : highlighted
-        ? 'rgba(153, 199, 255, .68)'
-        : 'rgba(145, 161, 190, .24)';
+        ? theme.edgeHighlight
+        : theme.edge;
     context.lineWidth = isDraggedEdge ? 1.6 : highlighted ? 1.35 : 0.85;
     context.stroke();
   }
@@ -721,15 +1232,15 @@ function drawScene(
     if (active) {
       const wave = 0.5 + 0.5 * Math.sin(now * 0.006 + hashNumber(node.path));
       const glow = context.createRadialGradient(x, y, radius * 0.3, x, y, radius * (3.3 + wave));
-      glow.addColorStop(0, 'rgba(111, 209, 255, .65)');
-      glow.addColorStop(1, 'rgba(111, 209, 255, 0)');
+      glow.addColorStop(0, theme.light ? 'rgba(34, 86, 171, .38)' : 'rgba(111, 209, 255, .65)');
+      glow.addColorStop(1, theme.light ? 'rgba(34, 86, 171, 0)' : 'rgba(111, 209, 255, 0)');
       context.fillStyle = glow;
       context.beginPath();
       context.arc(x, y, radius * (3.3 + wave), 0, Math.PI * 2);
       context.fill();
     }
     if (isDragged) {
-      context.strokeStyle = 'rgba(121, 215, 255, .95)';
+      context.strokeStyle = theme.nodeActive;
       context.lineWidth = 1.8;
       context.setLineDash([3, 2]);
       context.beginPath();
@@ -737,13 +1248,13 @@ function drawScene(
       context.stroke();
       context.setLineDash([]);
     } else if (selected) {
-      context.strokeStyle = 'rgba(226, 243, 255, .9)';
+      context.strokeStyle = theme.ringSelected;
       context.lineWidth = 1.2;
       context.beginPath();
       context.arc(x, y, radius + 5, 0, Math.PI * 2);
       context.stroke();
     } else if (isHovered) {
-      context.strokeStyle = 'rgba(170, 205, 245, .7)';
+      context.strokeStyle = theme.ringHover;
       context.lineWidth = 1.0;
       context.beginPath();
       context.arc(x, y, radius + 4, 0, Math.PI * 2);
@@ -754,21 +1265,21 @@ function drawScene(
     context.arc(x, y, radius, 0, Math.PI * 2);
     context.fillStyle = node.kind === 'group'
       ? selected || isDragged
-        ? 'rgba(218, 229, 246, .96)'
+        ? theme.nodeSelected
         : node.path === ROOT_NODE_PATH
-          ? 'rgba(193, 205, 226, .9)'
-          : 'rgba(168, 177, 198, .78)'
+          ? theme.nodeRoot
+          : theme.nodeGroup
       : active
-        ? 'rgba(128, 219, 255, .96)'
+        ? theme.nodeActive
         : selected || isDragged
-          ? 'rgba(230, 245, 255, .96)'
-          : 'rgba(181, 198, 224, .78)';
+          ? theme.nodeSelected
+          : theme.nodeFile;
     context.fill();
     clickTargets.push({ node, x, y, r: radius, labelWidth });
 
     if (label) {
       context.font = font;
-      context.fillStyle = selected || isHovered ? 'rgba(235, 241, 249, .96)' : active ? '#79d7ff' : 'rgba(181, 198, 224, .86)';
+      context.fillStyle = selected || isHovered ? theme.labelSelected : active ? theme.labelActive : theme.label;
       context.fillText(label, x + 10, y + 3);
     }
 
@@ -778,10 +1289,13 @@ function drawScene(
       const metrics = context.measureText(text);
       const boxX = Math.min(width - metrics.width - 18, Math.max(8, x + 10));
       const boxY = Math.max(18, y - 17);
-      context.fillStyle = isDragged ? 'rgba(12, 18, 26, .94)' : 'rgba(8, 10, 14, .88)';
+      context.fillStyle = theme.tooltipBg;
       roundedRect(context, boxX - 5, boxY - 12, metrics.width + 10, 20, 5);
       context.fill();
-      context.fillStyle = isDragged ? '#79d7ff' : 'rgba(235, 241, 249, .96)';
+      context.strokeStyle = theme.tooltipBorder;
+      context.lineWidth = 1;
+      context.stroke();
+      context.fillStyle = isDragged ? theme.nodeActive : theme.tooltipText;
       context.fillText(text, boxX, boxY + 2);
     }
   }

@@ -369,7 +369,80 @@ export type MemoryGraph = {
       files?: string[];
       editedFiles?: Array<{ path: string; tool?: string; updatedAt?: number; mutationId?: string | null; executionId?: string | null }>;
     };
-export type EditedFiles = Array<{ path: string; tool: string; updatedAt: number; mutationId: string | null; executionId: string | null }>;
+export type ProjectDirectoryEntry = {
+  name: string;
+  /** Project-relative POSIX path. */
+  path: string;
+  /** `external` is a symlink whose target is outside the project; it can't be opened. */
+  kind: 'directory' | 'file' | 'external';
+  symlink?: boolean;
+  /** Set when git ignores the entry. */
+  ignored?: boolean;
+};
+/** Reply of `projects.listDirectory`: one page of entries starting at `offset`. `path` is '' for the project root. */
+export type ProjectDirectoryListing = { path: string; entries: ProjectDirectoryEntry[]; offset?: number; total: number; truncated: boolean; gitAware: boolean };
+/** Reply of `projects.searchFiles`: matching files, best first. */
+export type ProjectFileSearch = { query: string; results: Array<{ path: string; name: string }>; total: number; truncated: boolean; gitAware: boolean };
+/** Sent when watched folders change: the folders, and direct children, that changed. */
+export type ProjectFilesChanged = { projectId: string; paths: string[] };
+/** Reply of `projects.readFile`: the start of a file, an image data URL, or a binary marker. */
+export type ProjectFilePreview = { path: string; size: number; modifiedAt: number; truncated: boolean; binary: boolean; content: string; imageDataUrl?: string };
+/** Reply of `projects.gitDiff`: uncommitted working-tree or branch diff against base branch. */
+export type ProjectGitDiff = {
+  available: boolean;
+  scope: 'uncommitted' | 'branch';
+  branch: string;
+  baseBranch: string;
+  rawDiff: string;
+  files: Array<{ path: string; status: 'modified' | 'added' | 'deleted' | 'renamed' }>;
+  truncated: boolean;
+  error: string | null;
+};
+/** A console error or warning captured from the Browser tab's page. */
+export type BrowserConsoleEntry = {
+  level: 'error' | 'warning';
+  message: string;
+  source?: string;
+  line?: number;
+  timestamp: number;
+};
+/** Why the Browser tab's page failed to load. `code` is a Chromium net error, or 'crashed'. */
+export type BrowserPaneError = { code: number | string; description: string; url: string };
+/** The Browser tab's page for one project, as reported by the main process. */
+export type BrowserPaneState = {
+  projectId: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  /** https, or http on this machine. */
+  secure: boolean;
+  error: BrowserPaneError | null;
+  consoleErrors?: BrowserConsoleEntry[];
+};
+/** A screenshot of the Browser tab's page, as PNG data at device resolution. */
+export type BrowserCapture = { projectId: string; url: string; title: string; dataUrl: string; width: number; height: number };
+/** A still of the page, shown dimmed while a dialog covers the Browser tab. Sized in CSS pixels. */
+export type BrowserCover = { projectId: string; dataUrl: string; width: number; height: number };
+/** One of Cuppet's shortcuts pressed while the page had focus, to replay in the renderer. */
+export type BrowserAppShortcut = { key: string; code: string; altKey: boolean; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean };
+/** A download from the Browser tab, saved in the Downloads folder. */
+export type BrowserDownload = {
+  id: string;
+  projectId: string | null;
+  filename: string;
+  state: 'progressing' | 'completed' | 'cancelled' | 'failed';
+  receivedBytes: number;
+  totalBytes: number;
+};
+/** A web server listening on this machine. */
+export type DevServer = { port: number; url: string; process: string; title: string };
+export type EditedFile = { path: string; tool: string; updatedAt: number; mutationId: string | null; executionId: string | null; kind?: 'file' | 'batch' | 'barrier' };
+/** A journaled edit that was undone, one entry per path. */
+export type UndoneEdit = { path: string; tool: string; undoneAt: number; mutationId: string | null; executionId: string | null };
+/** Reply of `sessions.editedFiles`: the session's mutation journal, one event per changed path. */
+export type EditedFiles = { sessionId: string; projectId: string | null; files: EditedFile[]; undone?: UndoneEdit[] };
 
 export type TerminalSession = {
   sessionId: string;

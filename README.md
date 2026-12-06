@@ -80,6 +80,17 @@ On macOS and Linux, supported command execution uses the OS sandbox and fails cl
 
 Chats waiting for an approval or answer show **Needs input** in the sidebar. When the window is unfocused, Cuppet also requests attention through supported OS notifications, badges, or taskbar flashing.
 
+### Workspace panel (preview)
+
+Turn on **Settings → General → Workspace panel (preview)** to get a resizable right-hand inspector for project chats and project drafts (with an optional setting to open clicked chat links inside the panel). Opening the panel starts on a list of available tools; clicking any tool opens it into a dynamic tab:
+
+- **Files:** browse the project, filter by changed files, search file names (`/`), and preview text, Markdown, SVGs, and images or cite files into chat. Files changed in the chat are marked, and git-ignored entries are dimmed.
+- **Changes:** review edits scoped to **This chat**, **Selected turn**, or **Git** (`Uncommitted` / `Branch` diffs), toggle Unified vs Split view, jump hunks, undo the latest edit, or send hunks to chat.
+- **Browser:** an isolated in-app browser for previewing your app with a local server menu, Full/Mobile/Tablet viewport presets, console error inspection & chat sending, and screenshot annotation with crop, box, and arrow tools.
+- **Memory:** view, search, pin, and save project/session memories (`cognitive.memoryQuery`), cite them to chat, or inspect semantic index & PE3 router stats (with an optional structure canvas).
+
+Press ⌥⌘B (Ctrl+Alt+B on Windows and Linux) to show or hide the panel, and ⌥⌘1–4 (Ctrl+Alt+1–4) to pick a tab. The same actions are in the `/` palette. The panel's open state, tab and width are saved per project. See [Workspace panel](docs/workspace-panel.md) for the design, the IPC surface and Windows details.
+
 ### Browser integration
 
 In **Settings → General → Integrations**, choose **Connect Chrome** and connect the browserControl Chrome extension. Once connected, ask Cuppet to use the browser in plain language; mentioning `@browserControl` is optional. The local browserControl runtime and the extension must both be available.

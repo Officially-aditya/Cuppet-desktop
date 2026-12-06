@@ -61,9 +61,9 @@ test('workspace links, edited files, working state, and reasoning stay on canoni
   assert.match(host, /setWindowOpenHandler/);
   assert.match(host, /handle\('sessions\.editedFiles'[\s\S]*request\('session\.edited-files'/);
   assert.doesNotMatch(host, /listSessionEditedFiles|mutation-journal/);
-  assert.match(runtime, /listSessionEditedFiles/);
+  assert.match(runtime, /readSessionEdits/);
   assert.match(runtime, /case 'session\.edited-files'/);
-  assert.match(runtime, /listSessionEditedFiles\(dataDir, sessionId\)/);
+  assert.match(runtime, /readSessionEdits\(dataDir, sessionId\)/);
   assert.match(preload, /native\.openProjectFile.*cuppet:native:open-project-file/s);
   assert.match(preload, /native\.openExternal.*cuppet:native:open-external/s);
   assert.match(preload, /sessions\.editedFiles.*cuppet:session:edited-files/s);

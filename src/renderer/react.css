@@ -904,6 +904,73 @@
   border-radius: 9px;
 }
 
+/* Screenshots the agent took in the user's Chrome through browserControl. */
+.tool-screenshots {
+  margin: 10px 0;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.tool-screenshots-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.tool-screenshots-toggle {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tool-screenshots-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.tool-screenshots-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tool-screenshots-source,
+.tool-screenshots-note,
+.tool-screenshot-caption {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.tool-screenshots-gallery {
+  margin-top: 8px;
+}
+
+.tool-screenshot {
+  margin: 0;
+}
+
+.tool-screenshot .message-image-thumb-btn img {
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+}
+
+.tool-screenshot-caption {
+  margin-top: 4px;
+}
+
+.tool-screenshots-note {
+  margin-top: 6px;
+}
+
 .md-image-wrap {
   display: block;
   margin: 10px 0;

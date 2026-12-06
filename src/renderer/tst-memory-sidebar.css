@@ -240,13 +240,17 @@
   background: var(--panel-2);
 }
 
+.memory-dot.file {
+  background: var(--muted);
+}
+
 .memory-dot.edited {
-  background: var(--accent-soft);
-  box-shadow: 0 0 7px color-mix(in srgb, var(--overlay-ink) 10%, transparent);
+  background: var(--accent);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .memory-dot.group {
-  background: var(--panel-2);
+  background: var(--text-secondary);
   width: 6px;
   height: 6px;
 }
@@ -439,8 +443,8 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent-soft);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--overlay-ink) 10%, transparent);
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .memory-activity-copy {

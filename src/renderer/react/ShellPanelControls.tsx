@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { workspacePanelAriaShortcut, workspacePanelShortcutLabel } from './workspace-panel-commands';
 import type { Project } from '../types';
 import { DesktopWindowControls } from './DesktopWindowControls';
 
@@ -7,6 +8,8 @@ type PanelState = {
   leftOpen: boolean;
   rightAvailable?: boolean;
   rightOpen?: boolean;
+  /** `graph` is the legacy memory overlay; `workspace` is the tabbed workspace panel. */
+  rightKind?: 'graph' | 'workspace';
   bottomAvailable: boolean;
   bottomOpen: boolean;
 };
@@ -21,6 +24,10 @@ type Props = {
 
 export function ShellPanelControls({ project, state, onToggleLeft, onToggleRight, onToggleBottom }: Props) {
   const isMac = window.cuppet.native.platform === 'darwin';
+  const workspaceRight = state.rightKind === 'workspace';
+  const rightLabel = workspaceRight
+    ? (state.rightOpen ? 'Hide workspace panel' : 'Show workspace panel')
+    : (state.rightOpen ? 'Hide project graph' : 'Show project graph');
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -108,8 +115,8 @@ export function ShellPanelControls({ project, state, onToggleLeft, onToggleRight
                       onToggleRight?.();
                     }}
                   >
-                    <GraphIcon />
-                    <span>{state.rightOpen ? 'Hide project graph' : 'Show project graph'}</span>
+                    {workspaceRight ? <RightPanelIcon /> : <GraphIcon />}
+                    <span>{rightLabel}</span>
                   </button>
                   <button
                     type="button"
@@ -220,6 +227,20 @@ export function ShellPanelControls({ project, state, onToggleLeft, onToggleRight
           >
             <BottomPanelIcon />
           </button>
+          {workspaceRight && (
+            <button
+              type="button"
+              className={`shell-panel-button${state.rightOpen ? ' active' : ''}`}
+              aria-label={rightLabel}
+              aria-pressed={Boolean(state.rightOpen)}
+              aria-keyshortcuts={workspacePanelAriaShortcut({ type: 'toggle' }, isMac)}
+              title={`${rightLabel} (${workspacePanelShortcutLabel({ type: 'toggle' }, isMac)})`}
+              disabled={!state.rightAvailable}
+              onClick={onToggleRight}
+            >
+              <RightPanelIcon />
+            </button>
+          )}
           {!isMac && <DesktopWindowControls />}
         </div>
       </div>
@@ -261,4 +282,8 @@ function LeftPanelIcon() {
 
 function BottomPanelIcon() {
   return <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="2.5" y="3" width="13" height="12" rx="2.2" stroke="currentColor" strokeWidth="1.25"/><path d="M2.5 10.5h13" stroke="currentColor" strokeWidth="1.25"/></svg>;
+}
+
+function RightPanelIcon() {
+  return <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="2.5" y="3" width="13" height="12" rx="2.2" stroke="currentColor" strokeWidth="1.25"/><path d="M11 3v12" stroke="currentColor" strokeWidth="1.25"/></svg>;
 }

@@ -1,47 +1,71 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useModalBehavior } from './use-modal-behavior';
+import { requestComposerInsert } from './composer-attach';
+import {
+  countDiffHunks,
+  DiffCiteIcon,
+  DiffFileBody,
+  DiffStatusBadge,
+  formatDiffCiteText,
+  NextHunkIcon,
+  PrevHunkIcon,
+  scrollDiffHunk,
+  SplitDiffIcon,
+  type DiffViewMode,
+} from './DiffFileBody';
+import { diffTotals, parseDiff, type DiffFile, type ParsedFileDiff } from './diff-parse';
 
-export type DiffFile = {
-  path: string;
-  status?: 'modified' | 'added' | 'deleted';
-  diff?: string;
-};
+export type { DiffFile } from './diff-parse';
 
 type Props = {
   files: DiffFile[];
   rawDiff?: string;
+  /** Already parsed files, as the Changes tab has them; `files` and `rawDiff` are then ignored. */
+  parsedFiles?: ParsedFileDiff[];
+  /** The file to show first. */
+  initialPath?: string | null;
   projectId?: string | null;
+  composerTargetId?: string | null;
+  initialViewMode?: DiffViewMode;
+  onToast?: (message: unknown) => void;
   onClose: () => void;
 };
 
-type ParsedDiffLine = {
-  type: 'add' | 'del' | 'ctx' | 'hunk';
-  oldNum?: number;
-  newNum?: number;
-  text: string;
-};
-
-type ParsedFileDiff = {
-  path: string;
-  status: 'modified' | 'added' | 'deleted';
-  lines: ParsedDiffLine[];
-  additions: number;
-  deletions: number;
-  raw: string;
-};
-
-export function DiffViewerModal({ files, rawDiff = '', projectId, onClose }: Props) {
+export function DiffViewerModal({
+  files,
+  rawDiff = '',
+  parsedFiles: providedFiles,
+  initialPath = null,
+  projectId,
+  composerTargetId = null,
+  initialViewMode = 'unified',
+  onToast,
+  onClose,
+}: Props) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLElement>(null);
   useModalBehavior(dialogRef, onClose);
-  const parsedFiles = useMemo(() => parseDiff(rawDiff, files), [rawDiff, files]);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const parsedFiles = useMemo(() => providedFiles ?? parseDiff(rawDiff, files), [providedFiles, rawDiff, files]);
+  const [selectedIndex, setSelectedIndex] = useState(() => Math.max(0, initialPath ? parsedFiles.findIndex((file) => file.path === initialPath) : 0));
+  const [viewMode, setViewMode] = useState<DiffViewMode>(initialViewMode);
   const [copied, setCopied] = useState(false);
   const [editor, setEditor] = useState<{ name: string; icon: string | null } | null>(null);
 
   const activeFile: ParsedFileDiff | null = parsedFiles[selectedIndex] ?? parsedFiles[0] ?? null;
+  const hunkCount = countDiffHunks(activeFile);
 
-  const totalAdditions = useMemo(() => parsedFiles.reduce((sum, file) => sum + file.additions, 0), [parsedFiles]);
-  const totalDeletions = useMemo(() => parsedFiles.reduce((sum, file) => sum + file.deletions, 0), [parsedFiles]);
+  const { additions: totalAdditions, deletions: totalDeletions } = useMemo(() => diffTotals(parsedFiles), [parsedFiles]);
+
+  const citeToChat = (snippet?: string, headerLabel?: string) => {
+    if (!composerTargetId || !activeFile) return;
+    const text = formatDiffCiteText(activeFile.path, snippet, headerLabel);
+    const result = requestComposerInsert(composerTargetId, text);
+    if (result === 'attached') {
+      onToast?.(snippet ? `Added ${activeFile.path} hunk to chat` : `Added ${activeFile.path} to chat`);
+    } else if (result === 'unavailable') {
+      onToast?.('Open the chat composer to add context.');
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -116,6 +140,49 @@ export function DiffViewerModal({ files, rawDiff = '', projectId, onClose }: Pro
           </div>
 
           <div className="diff-modal-actions">
+            {hunkCount > 1 && (
+              <>
+                <button
+                  type="button"
+                  className="diff-action-button"
+                  title="Previous hunk"
+                  aria-label="Previous hunk"
+                  onClick={() => scrollDiffHunk(paneRef.current, -1)}
+                >
+                  <PrevHunkIcon />
+                </button>
+                <button
+                  type="button"
+                  className="diff-action-button"
+                  title="Next hunk"
+                  aria-label="Next hunk"
+                  onClick={() => scrollDiffHunk(paneRef.current, 1)}
+                >
+                  <NextHunkIcon />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className={`diff-action-button${viewMode === 'split' ? ' active' : ''}`}
+              title={viewMode === 'split' ? 'Switch to unified diff' : 'Switch to side-by-side split diff'}
+              aria-label="Toggle split diff"
+              aria-pressed={viewMode === 'split'}
+              onClick={() => setViewMode((current) => (current === 'split' ? 'unified' : 'split'))}
+            >
+              <SplitDiffIcon />
+            </button>
+            {composerTargetId && activeFile && (
+              <button
+                type="button"
+                className="diff-action-button"
+                title="Add file reference to chat"
+                aria-label="Add file to chat"
+                onClick={() => citeToChat()}
+              >
+                <DiffCiteIcon />
+              </button>
+            )}
             {projectId && activeFile && (
               <button
                 type="button"
@@ -163,25 +230,21 @@ export function DiffViewerModal({ files, rawDiff = '', projectId, onClose }: Pro
                 aria-current={file === activeFile ? 'true' : undefined}
                 onClick={() => setSelectedIndex(index)}
               >
-                <span className={`diff-file-status-badge ${file.status}`}>
-                  {file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}
-                </span>
-                <span className="diff-file-name" title={file.path}>
+                <DiffStatusBadge file={file} />
+                <span className="diff-file-name" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
                   {file.path}
                 </span>
               </button>
             ))}
           </aside>
 
-          <section className="diff-content-pane">
+          <section ref={paneRef} className="diff-content-pane">
             {activeFile ? (
               <div className="diff-file-panel" key={activeFile.path}>
                 <div className="diff-file-header">
                   <span className="diff-file-heading">
-                    <span className={`diff-file-status-badge ${activeFile.status}`}>
-                      {activeFile.status === 'added' ? 'A' : activeFile.status === 'deleted' ? 'D' : 'M'}
-                    </span>
-                    <span className="diff-file-path">{activeFile.path}</span>
+                    <DiffStatusBadge file={activeFile} />
+                    <span className="diff-file-path">{activeFile.oldPath ? `${activeFile.oldPath} → ${activeFile.path}` : activeFile.path}</span>
                   </span>
                   <div className="diff-stats-badge">
                     {activeFile.additions > 0 && <span className="diff-stat-add">+{activeFile.additions}</span>}
@@ -189,37 +252,7 @@ export function DiffViewerModal({ files, rawDiff = '', projectId, onClose }: Pro
                   </div>
                 </div>
 
-                {activeFile.lines.length === 0 ? (
-                  <EmptyFileDiffState file={activeFile} />
-                ) : (
-                  <div className="diff-lines-container">
-                    {activeFile.lines.map((line, lineIndex) => {
-                      if (line.type === 'hunk') {
-                        const formatted = formatHunkText(line.text);
-                        if (!formatted) return null;
-                        return (
-                          <div key={lineIndex} className="diff-line hunk">
-                            <div className="diff-line-gutter" aria-hidden="true" />
-                            <span className="diff-line-sign" aria-hidden="true">⋯</span>
-                            <span className="diff-line-text">{formatted}</span>
-                          </div>
-                        );
-                      }
-                      return (
-                        <div key={lineIndex} className={`diff-line ${line.type}`}>
-                          <div className="diff-line-gutter" aria-hidden="true">
-                            <span className="diff-line-num-old">{line.oldNum ?? ''}</span>
-                            <span className="diff-line-num-new">{line.newNum ?? ''}</span>
-                          </div>
-                          <span className="diff-line-sign" aria-hidden="true">
-                            {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ''}
-                          </span>
-                          <span className="diff-line-text">{line.text}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                <DiffFileBody file={activeFile} viewMode={viewMode} onCiteHunk={composerTargetId ? citeToChat : undefined} />
               </div>
             ) : (
               <div className="diff-empty-state">
@@ -231,139 +264,6 @@ export function DiffViewerModal({ files, rawDiff = '', projectId, onClose }: Pro
       </div>
     </div>
   );
-}
-
-function EmptyFileDiffState({ file }: { file: ParsedFileDiff }) {
-  return (
-    <div className="diff-empty-state">
-      <div className="diff-empty-copy">
-        <div className="diff-empty-title">
-          {file.status === 'added' ? 'New file created' : file.status === 'deleted' ? 'File deleted' : 'File modified'}
-        </div>
-        <p className="diff-empty-description">
-          {file.raw
-            ? 'Detailed unified diff lines were not formatted, but raw content is shown below.'
-            : 'This file was modified in this turn. You can open it in your code editor to view the full file.'}
-        </p>
-        {file.raw && (
-          <div className="diff-raw-content">
-            <pre>{file.raw}</pre>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function formatHunkText(text: string): string | null {
-  if (!text) return null;
-  // Match standard hunk header: @@ -A,B +C,D @@ context
-  const match = text.match(/^@@\s*-(?:\d+)(?:,\d+)?\s*\+(?:\d+)(?:,\d+)?\s*@@(?:\s*(.+))?$/);
-  if (match) return text;
-  // If it's something like "@@ edit @@" or "@@ replace_node @@" or "@@ -1 +1 @@"
-  const clean = text.replace(/^@@\s*|\s*@@$/g, '').trim();
-  if (!clean || clean === '-1 +1' || clean === 'edit' || clean === 'apply' || clean === 'checked whole-file projection' || /^-?\d+.*$/.test(clean)) {
-    return null;
-  }
-  return clean;
-}
-
-function parseDiff(rawDiff: string, fileList: DiffFile[]): ParsedFileDiff[] {
-  const fileMap = new Map<string, ParsedFileDiff>();
-  const raw = rawDiff.trim();
-
-  if (raw) {
-    const chunks = raw.split(/(?=^--- )/m);
-    for (const chunk of chunks) {
-      if (!chunk.trim()) continue;
-      const pathMatch = chunk.match(/--- (?:[ab]\/)?(\S+)[^\n\r]*[\r\n]+\+\+\+ (?:[ab]\/)?(\S+)/);
-      const rawPath = pathMatch ? (pathMatch[2] === '/dev/null' ? pathMatch[1] : pathMatch[2]) : '';
-      const filePath = rawPath.replace(/^[ab]\//, '');
-      if (!filePath) continue;
-
-      const lines = chunk.split(/\r?\n/);
-      const parsedLines: ParsedDiffLine[] = [];
-      let oldNum = 0;
-      let newNum = 0;
-      let adds = 0;
-      let dels = 0;
-
-      for (const line of lines) {
-        if (line.startsWith('--- ') || line.startsWith('+++ ')) continue;
-        if (line.startsWith('@@')) {
-          const match = line.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-          if (match) {
-            oldNum = parseInt(match[1], 10);
-            newNum = parseInt(match[2], 10);
-          } else {
-            if (oldNum === 0) oldNum = 1;
-            if (newNum === 0) newNum = 1;
-          }
-          parsedLines.push({ type: 'hunk', text: line });
-        } else if (line.startsWith('+')) {
-          adds++;
-          parsedLines.push({ type: 'add', newNum: newNum++, text: line.slice(1) });
-        } else if (line.startsWith('-')) {
-          dels++;
-          parsedLines.push({ type: 'del', oldNum: oldNum++, text: line.slice(1) });
-        } else if (line.startsWith(' ')) {
-          parsedLines.push({ type: 'ctx', oldNum: oldNum++, newNum: newNum++, text: line.slice(1) });
-        }
-      }
-
-      const chunkStatus = dels > 0 && adds === 0 ? 'deleted' : adds > 0 && dels === 0 ? 'added' : 'modified';
-
-      if (fileMap.has(filePath)) {
-        const existing = fileMap.get(filePath)!;
-        existing.lines.push(...parsedLines);
-        existing.additions += adds;
-        existing.deletions += dels;
-        existing.raw += '\n' + chunk;
-        if (existing.status !== 'modified' && chunkStatus !== existing.status) {
-          existing.status = 'modified';
-        }
-      } else {
-        fileMap.set(filePath, {
-          path: filePath,
-          status: chunkStatus,
-          lines: parsedLines,
-          additions: adds,
-          deletions: dels,
-          raw: chunk,
-        });
-      }
-    }
-  }
-
-  for (const item of fileList) {
-    if (!item.path) continue;
-    const existing = fileMap.get(item.path);
-    if (!existing) {
-      if (item.diff) {
-        const sub = parseDiff(item.diff, []);
-        if (sub.length > 0 && sub[0].lines.length > 0) {
-          fileMap.set(item.path, {
-            ...sub[0],
-            path: item.path,
-            status: item.status || sub[0].status,
-          });
-          continue;
-        }
-      }
-      fileMap.set(item.path, {
-        path: item.path,
-        status: item.status || 'modified',
-        lines: [],
-        additions: 0,
-        deletions: 0,
-        raw: item.diff || '',
-      });
-    } else if (item.status && item.status !== 'modified' && existing.status === 'modified' && existing.lines.length === 0) {
-      existing.status = item.status;
-    }
-  }
-
-  return Array.from(fileMap.values());
 }
 
 function CodeIcon() {

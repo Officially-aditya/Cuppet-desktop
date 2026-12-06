@@ -37,6 +37,7 @@ const SAFE_RETRY_METHODS = new Set([
   'session.list',
   'session.get',
   'session.attachment',
+  'session.tool-image',
   'session.search',
   'session.undo.status',
   'project.list',

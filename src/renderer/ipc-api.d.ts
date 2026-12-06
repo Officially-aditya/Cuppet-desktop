@@ -81,6 +81,7 @@ export type CuppetApi = {
     create: (projectId?: string | null) => Promise<Types.Session>;
     get: (sessionId: string, options?: { limit?: number; beforeSequence?: number }) => Promise<Types.Session>;
     attachment: (sessionId: string, messageId: string, index: number) => Promise<Types.Attachment | null>;
+    toolImage: (sessionId: string, executionId: string, index: number) => Promise<Types.Attachment | null>;
     search: (query: string, options?: Record<string, unknown>) => Promise<Types.SearchResult[]>;
     rename: (sessionId: string, title: string) => Promise<any>;
     archive: (sessionId: string) => Promise<any>;
@@ -106,6 +107,29 @@ export type CuppetApi = {
     relocate: (projectId: string, path: string) => Promise<Types.Project>;
     checkoutBranch: (projectId: string, branch: string) => Promise<Types.Project>;
     remove: (projectId: string) => Promise<any>;
+    listDirectory: (projectId: string, path?: string, options?: { offset?: number; limit?: number }) => Promise<Types.ProjectDirectoryListing>;
+    readFile: (projectId: string, path: string) => Promise<Types.ProjectFilePreview>;
+    searchFiles: (projectId: string, query: string) => Promise<Types.ProjectFileSearch>;
+    gitDiff: (projectId: string, options?: { scope?: 'uncommitted' | 'branch' }) => Promise<Types.ProjectGitDiff>;
+    watchDirectories: (projectId: string, paths: string[]) => Promise<{ watching: number }>;
+    onFilesChanged: (callback: (event: Types.ProjectFilesChanged) => void) => () => void;
+  };
+  browser: {
+    state: (projectId: string) => Promise<Types.BrowserPaneState>;
+    show: (projectId: string, bounds: { x: number; y: number; width: number; height: number }, preset?: 'full' | 'mobile' | 'tablet') => Promise<Types.BrowserPaneState>;
+    hide: (projectId?: string) => Promise<void>;
+    cover: (projectId: string) => Promise<Types.BrowserCover | null>;
+    navigate: (projectId: string, url: string) => Promise<Types.BrowserPaneState>;
+    command: (projectId: string, command: 'back' | 'forward' | 'reload' | 'stop' | 'devtools') => Promise<Types.BrowserPaneState>;
+    capture: (projectId: string) => Promise<Types.BrowserCapture>;
+    devServers: () => Promise<Types.DevServer[]>;
+    revealDownload: (downloadId: string) => Promise<{ revealed: boolean }>;
+    setAgentAccess: (enabled: boolean) => Promise<{ enabled: boolean }>;
+    onState: (callback: (event: Types.BrowserPaneState) => void) => () => void;
+    onFocusAddress: (callback: (event: string) => void) => () => void;
+    onAppShortcut: (callback: (event: Types.BrowserAppShortcut) => void) => () => void;
+    onDownload: (callback: (event: Types.BrowserDownload) => void) => () => void;
+    onAgentActivity: (callback: (event: Types.BrowserAgentActivity) => void) => () => void;
   };
   terminal: {
     start: (projectId: string, options?: Record<string, unknown>) => Promise<Types.TerminalSession>;

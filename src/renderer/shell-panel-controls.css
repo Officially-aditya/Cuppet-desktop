@@ -443,9 +443,9 @@
   top: 43px;
 }
 
-/* TST: horizontal tree, floating as a wide workspace panel. */
+/* TST: horizontal tree, floating as a wide workspace panel when not embedded. */
 
-.cuppet-shell-header .memory-sidebar {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) {
   position: fixed;
   z-index: var(--z-chrome);
   top: 50px;
@@ -461,18 +461,18 @@
   overflow: hidden;
 }
 
-.cuppet-shell-header .memory-sidebar-header,
-.cuppet-shell-header .memory-sidebar-stats,
-.cuppet-shell-header .memory-graph-legend,
-.cuppet-shell-header .memory-activity-section {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-sidebar-header,
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-sidebar-stats,
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-graph-legend,
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-activity-section {
   display: none;
 }
 
-.cuppet-shell-header .memory-sidebar-rail {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-sidebar-rail {
   display: none;
 }
 
-.cuppet-shell-header .memory-graph-stage {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-graph-stage {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -481,12 +481,12 @@
   border: 0;
 }
 
-.cuppet-shell-header .memory-node-inspector {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-node-inspector {
   position: absolute;
   z-index: var(--z-chrome);
   left: 10px;
   right: 10px;
-  bottom: 10px;
+  bottom: 44px;
   margin: 0;
   padding: 8px 10px;
   border: 1px solid var(--accent);
@@ -496,33 +496,33 @@
   pointer-events: none;
 }
 
-.cuppet-shell-header .memory-inspector-label {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-inspector-label {
   display: none;
 }
 
-.cuppet-shell-header .memory-node-inspector strong {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-node-inspector strong {
   font-size: 11px;
   line-height: 14px;
   color: var(--text);
 }
 
-.cuppet-shell-header .memory-inspector-meta {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-inspector-meta {
   margin-top: 3px;
   font-size: 11px;
   color: var(--muted);
 }
 
-.cuppet-shell-header .memory-graph-empty svg {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-graph-empty svg {
   display: none;
 }
 
-.cuppet-shell-header .memory-graph-empty strong {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-graph-empty strong {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
 }
 
-.cuppet-shell-header .memory-graph-empty span {
+.cuppet-shell-header .memory-sidebar:not(.memory-sidebar-embedded) .memory-graph-empty span {
   font-size: 11px;
   color: var(--muted);
   line-height: 1.4;

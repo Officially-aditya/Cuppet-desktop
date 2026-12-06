@@ -6,6 +6,10 @@ import ts from 'typescript';
 import * as traceSummary from '../src/renderer/react/trace-summary.ts';
 import * as tracePresentation from '../src/renderer/react/trace-presentation.ts';
 import { formatWorkedDuration, orderedTranscriptItems } from '../src/renderer/react/chat-transcript.ts';
+import { loadModule } from './helpers/load-tsx.mjs';
+
+const turnDiffPath = new URL('../src/renderer/react/turn-diff.ts', import.meta.url).pathname;
+const toolScreenshots = loadModule(new URL('../src/renderer/react/tool-screenshots.ts', import.meta.url).pathname);
 
 const source = await readFile(new URL('../src/renderer/react/ChatTranscript.tsx', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source + '\nexport { TranscriptMessage, MessageView, TraceView, WorkTraceRow, WorkDuration, ToolTraceRow, ToolTraceDetails };', {
@@ -17,6 +21,7 @@ function fixture(component, { deferred = false, now = Date.now(), observer } = {
   const effects = [];
   let stateIndex = 0, refIndex = 0, memoIndex = 0;
   let deferredReady = !deferred;
+  const trackedTraceSummary = { ...traceSummary, parseToolArguments(value) { parsed.push(value); return traceSummary.parseToolArguments(value); } };
   const exports = {};
   vm.runInNewContext(compiled, {
     exports,
@@ -50,7 +55,11 @@ function fixture(component, { deferred = false, now = Date.now(), observer } = {
         jsx: (type, props) => ({ type, props }),
         jsxs: (type, props) => ({ type, props }),
       };
-      if (name === './trace-summary') return { ...traceSummary, parseToolArguments(value) { parsed.push(value); return traceSummary.parseToolArguments(value); } };
+      if (name === './trace-summary') return trackedTraceSummary;
+      // Diff extraction shares the tracked argument parser so tests can see when it runs.
+      if (name === './turn-diff') return loadModule(turnDiffPath, { './trace-summary': trackedTraceSummary });
+      if (name === './diff-parse') return {};
+      if (name === './tool-screenshots') return toolScreenshots;
       if (name === './trace-presentation') return tracePresentation;
       if (name === './markdown-cache') return { createMarkdownCache: (render) => render };
       return { formatWorkedDuration, orderedTranscriptItems };

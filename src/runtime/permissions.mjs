@@ -11,6 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { providerCredentialPaths } from './sandbox/types.mjs';
+import { isLoopbackOrigin } from './app-browser.mjs';
 
 const MAX_COMMAND_LENGTH = 256;
 const PLAIN_COMMAND = /^[A-Za-z0-9._:=+-]+(?: [A-Za-z0-9._:=+-]+)*$/;
@@ -27,7 +28,9 @@ const WORKSPACE_ACTIONS = new Set(['read', 'edit', 'write']);
 const AUTO_PROJECT_ACTIONS = new Set(['delete', 'agent-tool']);
 // `mcp-tool` is a user-configured MCP server tool that does not declare itself read-only; it can do anything its server
 // can, so plan mode blocks it. `mcp-read` (an explicit readOnlyHint) is not listed here and is simply asked about.
-const PLAN_MUTATING_ACTIONS = new Set(['edit', 'write', 'delete', 'bash', 'browser-control', 'agent-tool', 'git-push', 'package-dmg', 'mcp-tool']);
+const PLAN_MUTATING_ACTIONS = new Set(['edit', 'write', 'delete', 'bash', 'browser-control', 'app-browser-control', 'app-browser-script', 'app-browser-upload', 'agent-tool', 'git-push', 'package-dmg', 'mcp-tool']);
+// Acting in Cuppet's built-in browser (see app-browser.mjs). The first resource is the page's origin.
+const APP_BROWSER_ACTIONS = new Set(['app-browser-control', 'app-browser-script', 'app-browser-upload']);
 const UNSAFE_RESOURCE_CHARACTERS = /[\\*?\[\]{}]/;
 
 // Permission limits are REJECTION limits, never truncation limits. Every decision made here (the
@@ -187,12 +190,14 @@ async function immediateDecision({ action, resources, projectRoot, planMode, aut
     }
   }
   if (['tst_explore', 'cuppet_plan', 'cuppet_memory_search'].includes(action)) return { effect: 'allow', source: 'read-only-tool' };
-  if (action === 'browser-read') return { effect: 'allow', source: 'explicit-browser-read' };
+  if (action === 'browser-read' || action === 'app-browser-read') return { effect: 'allow', source: 'explicit-browser-read' };
   if (action === 'bash' && resources.length === 1 && isSafeAutoBashCommand(resources[0] ?? '')) return { effect: 'allow', source: 'safe-bash' };
   if (planMode && PLAN_MUTATING_ACTIONS.has(action)) return { effect: 'deny', code: 'plan_mode_read_only', reason: 'Plan mode is read-only; mutating tools, browser control, agent side effects, and arbitrary shell commands are blocked.' };
   if (action === 'git-push' && !fullAccess) return { effect: 'allow', source: 'broker-git-push' };
   if (!fullAccess && action === 'package-dmg') return { effect: 'ask', autoEligible: false };
   if (auto && action === 'web-fetch') return { effect: 'allow', source: 'session-auto-web' };
+  // Auto mode drives local dev servers in the built-in browser without asking; other sites are asked about.
+  if (auto && !fullAccess && APP_BROWSER_ACTIONS.has(action) && isLoopbackOrigin(resources[0])) return { effect: 'allow', source: 'session-auto-local-browser' };
 
   if (fullAccess) {
     if (!projectRoot && (WORKSPACE_ACTIONS.has(action) || action === 'delete' || action === 'bash')) {
@@ -241,6 +246,7 @@ async function immediateDecision({ action, resources, projectRoot, planMode, aut
     if (auto && projectRoot && resources.length === 1 && await isAutoProjectBashCommand(resources[0], projectRoot)) return { effect: 'allow', source: 'session-auto-project' };
     return { effect: 'ask', autoEligible: false };
   }
+  if (APP_BROWSER_ACTIONS.has(action)) return { effect: 'ask', autoEligible: isLoopbackOrigin(resources[0]) };
   return { effect: 'ask', autoEligible: false };
 }
 

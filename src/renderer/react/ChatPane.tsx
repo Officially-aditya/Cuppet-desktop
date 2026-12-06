@@ -47,6 +47,8 @@ export type ChatPaneProps = {
   onAnswerQuestion?: (answers: string[][] | null) => void | Promise<void>;
   permission?: PermissionRequest | null;
   onResolvePermission?: (reply: 'once' | 'always' | 'reject', enableAuto?: boolean) => void | Promise<void>;
+  /** Shows a turn's changes somewhere other than the diff modal; returns false to keep the modal. */
+  onInspectChanges?: (files: DiffFile[], rawDiff?: string) => boolean;
 };
 
 export function ChatPane(props: ChatPaneProps) {
@@ -56,7 +58,13 @@ export function ChatPane(props: ChatPaneProps) {
   const transcriptRef = useRef<ChatTranscriptHandle>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [diffModal, setDiffModal] = useState<{ files: DiffFile[]; rawDiff?: string } | null>(null);
-  const onInspectDiff = useCallback((files: DiffFile[], rawDiff?: string) => setDiffModal({ files, rawDiff }), []);
+  // Read through a ref so the callback keeps its identity and memoised transcript rows do not re-render.
+  const inspectChangesRef = useRef(props.onInspectChanges);
+  inspectChangesRef.current = props.onInspectChanges;
+  const onInspectDiff = useCallback((files: DiffFile[], rawDiff?: string) => {
+    if (inspectChangesRef.current?.(files, rawDiff)) return;
+    setDiffModal({ files, rawDiff });
+  }, []);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; name?: string } | null>(null);
   const transcript = useClientTranscript(session);
   const pending = usePendingUserMessages(session?.id);

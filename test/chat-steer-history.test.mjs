@@ -5,6 +5,10 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import * as traceSummary from '../src/renderer/react/trace-summary.ts';
 import * as tracePresentation from '../src/renderer/react/trace-presentation.ts';
+import { loadModule } from './helpers/load-tsx.mjs';
+
+const turnDiff = loadModule(new URL('../src/renderer/react/turn-diff.ts', import.meta.url).pathname);
+const toolScreenshots = loadModule(new URL('../src/renderer/react/tool-screenshots.ts', import.meta.url).pathname);
 
 const source = await readFile(new URL('../src/renderer/react/ChatTranscript.tsx', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source + '\nexport { MessageView };', {
@@ -39,6 +43,8 @@ function fixture() {
       };
       if (name === './trace-summary') return traceSummary;
       if (name === './trace-presentation') return tracePresentation;
+      if (name === './turn-diff') return turnDiff;
+      if (name === './tool-screenshots') return toolScreenshots;
       if (name === './markdown-cache') return { createMarkdownCache: (render) => render };
       return { renderMarkdown: (value) => value, formatWorkedDuration: () => '1s' };
     },

@@ -1,0 +1,615 @@
+/* Browser tab of the workspace panel. The page itself is a native view placed over
+   .browser-viewport by the main process; this file styles the toolbar and the states
+   shown when no page is visible. Shares the toolbar and icon buttons of changes-tab.css. */
+
+.browser-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--text-main);
+  font-size: 12px;
+}
+
+.browser-toolbar {
+  position: relative;
+  gap: 2px;
+  padding-left: 6px;
+}
+
+.browser-tab button:focus-visible,
+.browser-address:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.browser-address {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--wp-hairline, var(--line));
+  border-radius: 8px;
+  background: var(--wp-surface, var(--surface-inset));
+  cursor: text;
+}
+
+.browser-address.invalid {
+  border-color: var(--warning);
+}
+
+.browser-address input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+}
+
+.browser-address input::placeholder {
+  color: var(--muted);
+}
+
+.browser-insecure {
+  flex: 0 0 auto;
+  color: var(--warning);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.browser-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.browser-progress::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30%;
+  background: var(--accent);
+  animation: browser-progress 1.1s ease-in-out infinite;
+}
+
+@keyframes browser-progress {
+  from { left: -30%; }
+  to { left: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .browser-progress::after {
+    left: 0;
+    width: 100%;
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+.browser-input-error {
+  margin: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--warning);
+}
+
+.browser-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.browser-covered {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: var(--surface-inset);
+}
+
+/* The page as it was when a dialog opened over it, drawn at its own size and dimmed. */
+.browser-covered-shot {
+  display: block;
+  max-width: none;
+  user-select: none;
+  pointer-events: none;
+}
+
+.browser-covered::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--backdrop);
+  opacity: .6;
+}
+
+.browser-download {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 6px 4px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-dim);
+}
+
+.browser-download.failed {
+  color: var(--warning);
+}
+
+.browser-download-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-download-action {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.browser-download-action:hover {
+  text-decoration: underline;
+}
+
+.browser-download-dismiss {
+  flex: 0 0 auto;
+}
+
+/* Servers found on this machine, under the empty and "nothing answering" states. */
+.browser-servers {
+  width: min(100%, 320px);
+  margin: 14px auto 0;
+  text-align: left;
+}
+
+.browser-servers-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.browser-server-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.browser-server {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.browser-server:hover {
+  border-color: var(--line);
+  background: var(--surface-hover);
+}
+
+.browser-server-address {
+  flex: 0 0 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.browser-server-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+/* Annotate for chat: a still screenshot replaces the live page while the user selects an area. */
+.browser-toolbar .changes-icon-button.active {
+  background: var(--surface-active);
+  color: var(--text-main);
+}
+
+.browser-annotate {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-inset);
+}
+
+.browser-annotate-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.browser-annotate-stage img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.browser-annotate-selection {
+  position: absolute;
+  border: 1.5px solid var(--accent);
+  /* Dims everything outside the selection. */
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.browser-annotate-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.browser-annotate-hint,
+.browser-annotate-error {
+  margin: 0;
+  color: var(--muted);
+}
+
+.browser-annotate-error {
+  color: var(--warning);
+}
+
+.browser-annotate-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.browser-annotate-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-inset);
+  color: var(--text-main);
+  font: inherit;
+}
+
+.browser-annotate-row input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.browser-annotate-cancel,
+.browser-annotate-attach {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.browser-annotate-attach {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.browser-annotate-cancel:hover {
+  background: var(--surface-hover);
+}
+
+.browser-annotate-attach:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.browser-retry {
+  margin-top: 8px;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  cursor: pointer;
+}
+
+.browser-retry:hover {
+  background: var(--surface-hover);
+}
+
+.browser-subbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--wp-hairline, var(--line));
+  background: transparent;
+}
+
+.browser-preset-group {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--wp-surface, color-mix(in srgb, var(--text) 4%, transparent));
+}
+
+.browser-preset-button,
+.browser-console-badge,
+.browser-context-button,
+.browser-annotator-tool {
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.browser-preset-button:hover,
+.browser-annotator-tool:hover:not(:disabled) {
+  color: var(--text-main);
+}
+
+.browser-preset-button.active,
+.browser-annotator-tool.active {
+  background: var(--panel);
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow-ink) 18%, transparent);
+}
+
+.browser-subbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.browser-console-badge,
+.browser-context-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text-dim);
+}
+
+.browser-console-badge.has-errors {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: var(--warning);
+}
+
+.browser-console-badge.active,
+.browser-console-badge:hover,
+.browser-context-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-main);
+}
+
+.browser-context-button:disabled,
+.browser-annotator-tool:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.browser-servers-popover {
+  position: absolute;
+  top: 40px;
+  right: 8px;
+  width: min(320px, calc(100% - 16px));
+  max-height: 280px;
+  overflow-y: auto;
+  z-index: 8;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+}
+
+.browser-servers-popover .browser-servers {
+  width: 100%;
+  margin: 0;
+}
+
+.browser-viewport-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  background: var(--bg);
+}
+
+.browser-viewport-stage.preset-mobile,
+.browser-viewport-stage.preset-tablet {
+  container-type: size;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: var(--surface-inset);
+}
+
+.browser-viewport.preset-mobile,
+.browser-viewport.preset-tablet {
+  flex: 0 0 auto;
+  height: auto;
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.browser-viewport.preset-mobile {
+  width: min(390px, 100cqw, calc(100cqh * 390 / 844));
+  aspect-ratio: 390 / 844;
+  border-radius: 12px;
+}
+
+.browser-viewport.preset-tablet {
+  width: min(768px, 100cqw, calc(100cqh * 768 / 1024));
+  aspect-ratio: 768 / 1024;
+  border-radius: 10px;
+}
+
+.browser-console-drawer {
+  flex: 0 0 auto;
+  max-height: 168px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.browser-console-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.browser-console-header .changes-icon-button {
+  margin-left: auto;
+}
+
+.browser-console-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 0;
+  overflow-y: auto;
+  list-style: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+}
+
+.browser-console-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 10px;
+  color: var(--text-dim);
+}
+
+.browser-console-item.error {
+  color: var(--diff-del);
+}
+
+.browser-console-item.warning {
+  color: var(--warning);
+}
+
+.browser-console-level {
+  flex: 0 0 auto;
+  text-transform: uppercase;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.browser-console-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.browser-console-src {
+  flex: 0 1 auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.browser-annotator-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.browser-annotator-dims {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-inset);
+  color: var(--text-dim);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.browser-annotate-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}

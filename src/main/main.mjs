@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell, WebContentsView } from 'electron';
 import { realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,6 +13,11 @@ import { SandboxManager } from '../runtime/sandbox/sandbox-manager.mjs';
 import { createLinkPreviewLoader } from './link-preview.mjs';
 import { resolveProjectFileDetails, resolveProjectFilePath } from './project-file-path.mjs';
 import { decideProjectFileOpen } from './open-file-policy.mjs';
+import { invalidateProjectFileIndex, listProjectDirectory, readProjectFilePreview, readProjectGitDiff, searchProjectFiles } from './project-files.mjs';
+import { createProjectWatchers } from './project-watch.mjs';
+import { listDevServers } from './dev-servers.mjs';
+import { createBrowserPanes } from './browser-pane.mjs';
+import { createBrowserAgent } from './browser-agent.mjs';
 import { createApprovalAttention } from './approval-attention.mjs';
 import { createWindowAppearance } from './window-appearance.mjs';
 import { HELP_TOPICS, installApplicationMenu } from './app-menu.mjs';
@@ -42,6 +47,57 @@ const attention = createApprovalAttention({
   },
 });
 const loadLinkPreview = createLinkPreviewLoader();
+const browserPanes = createBrowserPanes({
+  WebContentsView,
+  session,
+  getWindow: () => mainWindow,
+  send: (state) => mainWindow?.webContents.send('cuppet:browser:state', state),
+  // The page has keyboard focus, so the renderer takes it back before focusing its address bar.
+  focusAddress: (projectId) => {
+    mainWindow?.webContents.focus();
+    mainWindow?.webContents.send('cuppet:browser:focus-address', projectId);
+  },
+  openExternal: (url) => shell.openExternal(url),
+  downloadsDirectory: () => app.getPath('downloads'),
+  sendDownload: (download) => mainWindow?.webContents.send('cuppet:browser:download', download),
+  showItemInFolder: (path) => shell.showItemInFolder(path),
+  showContextMenu: (template, window) => Menu.buildFromTemplate(template).popup({ window }),
+  copyText: (text) => clipboard.writeText(text),
+  // Replayed as a key press in the renderer, where Cuppet's shortcuts are handled.
+  sendAppShortcut: (shortcut) => mainWindow?.webContents.send('cuppet:browser:app-shortcut', shortcut),
+});
+const projectWatchers = createProjectWatchers({
+  send: (change) => mainWindow?.webContents.send('cuppet:projects:files-changed', change),
+  onChange: (root) => invalidateProjectFileIndex(root),
+});
+// The agent's use of the Browser tab pages (src/runtime/app-browser.mjs sends the requests).
+const browserAgent = createBrowserAgent({
+  panes: browserPanes,
+  onActivity: (activity) => mainWindow?.webContents.send('cuppet:browser:agent', activity),
+});
+// The renderer reports whether the workspace panel, and so the Browser tab, is turned on.
+let agentBrowserEnabled = false;
+
+function syncAgentBrowser() {
+  const available = agentBrowserEnabled && Boolean(mainWindow && !mainWindow.isDestroyed());
+  return runtime?.request('integration.appBrowser.sync', { available }).catch(() => undefined);
+}
+
+async function answerAgentBrowser(event) {
+  const requestId = typeof event.requestId === 'string' ? event.requestId.slice(0, 128) : '';
+  if (!requestId) return;
+  let reply;
+  try {
+    if (!agentBrowserEnabled || !mainWindow) throw new Error('Cuppet\'s built-in browser is not available. Turn on the workspace panel in Settings > General and keep the Cuppet window open.');
+    const projectId = typeof event.projectId === 'string' ? event.projectId.slice(0, 256) : '';
+    if (!projectId) throw new Error('The built-in browser needs a project.');
+    const args = event.args && typeof event.args === 'object' && !Array.isArray(event.args) ? event.args : {};
+    reply = { requestId, ok: true, result: await browserAgent.run(projectId, String(event.op ?? ''), args) };
+  } catch (error) {
+    reply = { requestId, ok: false, error: String(error instanceof Error ? error.message : error).slice(0, 2000) };
+  }
+  await runtime?.request('integration.appBrowser.respond', reply).catch(() => undefined);
+}
 
 // Push the MCP configuration (with decrypted environment values) to the runtime process. Memory-only on that side.
 function syncMcpConfig() {
@@ -63,6 +119,11 @@ async function bootstrap() {
   });
   const syncProviderConfig = () => runtime.request('provider.config.sync', { provider: settings.runtimeValue() });
   runtime.on('event', (event) => {
+    // The agent driving a Browser tab page. Answered here; the renderer only hears about it through browser activity.
+    if (event?.type === 'app-browser.request') {
+      void answerAgentBrowser(event);
+      return;
+    }
     if (event?.type === 'provider.authentication.url' && event.providerID === 'antigravity') {
       const url = new URL(event.url);
       if (url.protocol === 'https:' && url.hostname === 'accounts.google.com') void openExternal(url.toString()).catch(console.error);
@@ -75,6 +136,7 @@ async function bootstrap() {
   runtime.on('recovered', () => {
     void syncProviderConfig().then(() => runtime.request('remote.resume')).catch(() => undefined);
     void syncMcpConfig().catch(() => undefined);
+    void syncAgentBrowser();
   });
   await runtime.start();
   await syncProviderConfig().catch(() => undefined);
@@ -163,6 +225,7 @@ function registerIpc() {
   handle('sessions.create', (_event, projectId) => request('session.create', { projectId: projectId ?? null }));
   handle('sessions.get', (_event, sessionId, options) => request('session.get', { sessionId, limit: options?.limit, beforeSequence: options?.beforeSequence }));
   handle('sessions.attachment', (_event, sessionId, messageId, index) => request('session.attachment', { sessionId, messageId, index }));
+  handle('sessions.toolImage', (_event, sessionId, executionId, index) => request('session.tool-image', { sessionId, executionId, index }));
   handle('sessions.editedFiles', (_event, sessionId) => request('session.edited-files', { sessionId: boundedId(sessionId) }));
   handle('sessions.search', (_event, query, options) => request('session.search', { query: typeof query === 'string' ? query.slice(0, 512) : '', limit: clampLimit(options?.limit), includeArchived: options?.includeArchived === true }));
   handle('sessions.rename', (_event, sessionId, title) => request('session.rename', { sessionId: boundedId(sessionId), title: typeof title === 'string' ? title.trim().slice(0, 160) : '' }));
@@ -194,7 +257,39 @@ function registerIpc() {
   handle('projects.githubClone', (_event, value) => request('project.github-clone', validateClonePayload(value, false)));
   handle('projects.relocate', (_event, projectId, path) => request('project.relocate', { projectId, path }));
   handle('projects.checkoutBranch', (_event, projectId, branch) => request('project.checkout-branch', { projectId: boundedId(projectId), branch: typeof branch === 'string' ? branch.trim() : '' }));
-  handle('projects.remove', (_event, projectId) => request('project.remove', { projectId }));
+  handle('projects.remove', async (_event, projectId) => {
+    const result = await request('project.remove', { projectId });
+    browserPanes.destroy(projectId);
+    browserAgent.forget(projectId);
+    projectWatchers.stop(projectId);
+    return result;
+  });
+  handle('projects.listDirectory', async (_event, projectId, path, options) => listProjectDirectory(await projectRoot(request, projectId), path ?? '', {
+    offset: options?.offset,
+    limit: options?.limit,
+  }));
+  handle('projects.readFile', async (_event, projectId, path) => readProjectFilePreview(await projectRoot(request, projectId), path));
+  handle('projects.searchFiles', async (_event, projectId, query) => searchProjectFiles(await projectRoot(request, projectId), query));
+  handle('projects.gitDiff', async (_event, projectId, options) => readProjectGitDiff(await projectRoot(request, projectId), options));
+  handle('projects.watchDirectories', async (_event, projectId, paths) => {
+    if (!paths.length) return projectWatchers.set(projectId, null, []);
+    return projectWatchers.set(projectId, await projectRoot(request, projectId), paths);
+  });
+
+  handle('browser.state', (_event, projectId) => browserPanes.state(projectId));
+  handle('browser.show', (_event, projectId, bounds, preset) => browserPanes.show(projectId, bounds, preset));
+  handle('browser.hide', (_event, projectId) => browserPanes.hide(projectId ?? null));
+  handle('browser.cover', (_event, projectId) => browserPanes.cover(projectId));
+  handle('browser.navigate', (_event, projectId, url) => browserPanes.navigate(projectId, url));
+  handle('browser.command', (_event, projectId, command) => browserPanes.command(projectId, command));
+  handle('browser.capture', (_event, projectId) => browserPanes.capture(projectId));
+  handle('browser.devServers', () => listDevServers());
+  handle('browser.revealDownload', (_event, id) => browserPanes.revealDownload(id));
+  handle('browser.setAgentAccess', async (_event, enabled) => {
+    agentBrowserEnabled = enabled;
+    await syncAgentBrowser();
+    return { enabled: agentBrowserEnabled };
+  });
 
   handle('terminal.start', (event, projectId, options) => terminals.start(event.sender, projectId, options));
   handle('terminal.write', (event, sessionId, input) => terminals.write(event.sender, sessionId, input));
@@ -408,13 +503,18 @@ async function chooseFolder(options) {
   return result.canceled ? null : result.filePaths[0] ?? null;
 }
 
-async function resolveProjectFile(request, projectId, value, details = false) {
+async function projectRoot(request, projectId) {
   const id = boundedId(projectId);
-  const path = typeof value === 'string' ? value.trim().slice(0, 1024) : '';
-  if (!id || !path || path.includes('\0')) throw new Error('A project and file path are required.');
+  if (!id) throw new Error('A project is required.');
   const project = await request('project.get', { projectId: id });
   if (!project?.canonicalPath || project.missing) throw new Error('The project folder is unavailable.');
-  const root = await realpath(project.canonicalPath);
+  return realpath(project.canonicalPath);
+}
+
+async function resolveProjectFile(request, projectId, value, details = false) {
+  const path = typeof value === 'string' ? value : '';
+  if (!boundedId(projectId) || !path || path.length > 8192 || path.includes('\0')) throw new Error('A project and file path are required.');
+  const root = await projectRoot(request, projectId);
   return details ? resolveProjectFileDetails(root, path) : resolveProjectFilePath(root, path);
 }
 
@@ -482,6 +582,10 @@ function createWindow() {
   });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.on('focus', () => attention.focused());
+  // Windows and Linux report a mouse's back and forward buttons as app-commands.
+  mainWindow.on('app-command', (event, command) => {
+    if (browserPanes.appCommand(command)) event.preventDefault();
+  });
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('cuppet:window:maximize-change', true);
   });
@@ -492,9 +596,20 @@ function createWindow() {
     if (/^(?:https?:|mailto:)/i.test(url)) void openExternal(url).catch(() => undefined);
     return { action: 'deny' };
   });
+  // Browser tab pages sit above the renderer; a reloading renderer must not leave one showing.
+  mainWindow.webContents.on('did-start-loading', () => browserPanes.hide());
+  // Folder watchers belong to the page that asked for them; a reloaded page asks again.
+  mainWindow.webContents.on('did-navigate', () => projectWatchers.closeAll());
   mainWindow.loadFile(join(here, '..', '..', 'dist-renderer', 'index.html'));
   mainWindow.once('ready-to-show', () => mainWindow?.show());
-  mainWindow.on('closed', () => { mainWindow = undefined; if (process.platform === 'darwin') installMenu(); });
+  mainWindow.on('closed', () => {
+    browserPanes.destroyAll();
+    projectWatchers.closeAll();
+    mainWindow = undefined;
+    agentBrowserEnabled = false;
+    void syncAgentBrowser();
+    if (process.platform === 'darwin') installMenu();
+  });
   installMenu();
 }
 

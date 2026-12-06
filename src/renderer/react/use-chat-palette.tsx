@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CommandDefinition, CommandResult, Session } from '../types';
 import type { ContextUsage } from './chat-transcript';
-import { executePaletteAction } from './palette-actions';
+import { dispatchRendererCommand, executePaletteAction } from './palette-actions';
 
 const BROWSERCONTROL_MENTION = '@browserControl';
 type Props = {
@@ -44,6 +44,11 @@ export function useChatPalette({ value, setValue, commands, session, mode, compo
   const choose = async (item: CommandDefinition) => {
     if (item.paletteOnly) {
       if (item.requiresSession && !session) return;
+      if (item.authority === 'renderer') {
+        setValue('');
+        dispatchRendererCommand(item.id);
+        return;
+      }
       let result: CommandResult | null;
       try { result = await executePaletteAction(item, session?.id ?? null, mode); }
       catch (error) {

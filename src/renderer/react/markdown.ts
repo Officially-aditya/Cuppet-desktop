@@ -177,6 +177,78 @@ function highlightCode(code: string, language: string): string | null {
   return html;
 }
 
+// --- file previews -------------------------------------------------------------------------------------------
+
+const FILE_HIGHLIGHT_LIMIT = 200_000;
+const FILE_LANGUAGES: Record<string, string> = {
+  js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
+  ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'typescript',
+  json: 'json', jsonc: 'json', md: 'markdown', mdx: 'markdown', markdown: 'markdown',
+  py: 'python', rs: 'rust', go: 'go', java: 'java', kt: 'kotlin', kts: 'kotlin', swift: 'swift',
+  css: 'css', scss: 'css', less: 'css', html: 'xml', htm: 'xml', xml: 'xml', svg: 'xml', plist: 'xml', vue: 'xml', svelte: 'xml',
+  yml: 'yaml', yaml: 'yaml', toml: 'ini', ini: 'ini', cfg: 'ini', conf: 'ini', properties: 'ini',
+  sql: 'sql', sh: 'bash', bash: 'bash', zsh: 'bash', fish: 'bash', ps1: 'powershell', psm1: 'powershell',
+  c: 'c', h: 'c', cc: 'cpp', cpp: 'cpp', cxx: 'cpp', hpp: 'cpp', hh: 'cpp', cs: 'csharp',
+  rb: 'ruby', php: 'php', diff: 'diff', patch: 'diff',
+};
+const FILE_NAME_LANGUAGES: Record<string, string> = {
+  dockerfile: 'dockerfile', containerfile: 'dockerfile', gemfile: 'ruby', rakefile: 'ruby',
+  '.bashrc': 'bash', '.zshrc': 'bash', '.profile': 'bash', '.gitconfig': 'ini', '.editorconfig': 'ini',
+};
+
+/** The highlight.js language for a file path, or null when none is registered for it. */
+export function fileLanguage(path: string): string | null {
+  const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  const byName = FILE_NAME_LANGUAGES[name] ?? (name.startsWith('dockerfile.') ? 'dockerfile' : undefined);
+  if (byName) return byName;
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 ? FILE_LANGUAGES[name.slice(dot + 1)] ?? null : null;
+}
+
+/** Highlighted HTML for a whole file preview: escaped text in class-only spans. Null means show it as plain text. */
+export function highlightFile(code: string, path: string): string | null {
+  const language = fileLanguage(path);
+  if (!language || code.length > FILE_HIGHLIGHT_LIMIT || !hljs.getLanguage(language)) return null;
+  try { return hljs.highlight(code, { language, ignoreIllegals: true }).value; } catch { return null; }
+}
+
+/**
+ * Highlights an array of lines as one file and splits back into per-line HTML strings, balancing
+ * multi-line `<span>` tags across line breaks so each line renders safely on its own row.
+ */
+export function highlightCodeLines(lines: readonly string[], path: string): string[] | null {
+  if (!lines.length) return [];
+  const joined = lines.join('\n');
+  const html = highlightFile(joined, path);
+  if (html === null) return null;
+  return splitHighlightedHtmlLines(html, lines.length);
+}
+
+export function splitHighlightedHtmlLines(html: string, expectedLines?: number): string[] {
+  const result: string[] = [];
+  const openTags: string[] = [];
+  let current = '';
+  const parts = html.split('\n');
+  for (let index = 0; index < parts.length; index += 1) {
+    const rawLine = parts[index];
+    current = openTags.join('') + rawLine;
+    for (const match of rawLine.matchAll(/<(\/?)span\b([^>]*)>/g)) {
+      if (match[1] === '/') {
+        if (openTags.length) openTags.pop();
+      } else {
+        openTags.push(`<span${match[2]}>`);
+      }
+    }
+    if (openTags.length) current += '</span>'.repeat(openTags.length);
+    result.push(current);
+  }
+  if (expectedLines !== undefined) {
+    while (result.length < expectedLines) result.push('');
+    if (result.length > expectedLines) result.length = expectedLines;
+  }
+  return result;
+}
+
 // --- lists ---------------------------------------------------------------------------------------------------
 
 type ListMarker = { indent: number; ordered: boolean; number: number; contentIndent: number; text: string };

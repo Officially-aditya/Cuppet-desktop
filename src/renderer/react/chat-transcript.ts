@@ -2,6 +2,11 @@ import type { MessageActivity, RuntimeEvent } from '../types';
 import type { ProviderContextUsage } from '../../shared/runtime-contracts';
 
 const MAX_ITEMS_PER_MESSAGE = 120;
+// Edit and write calls are kept past the item limit, up to this many, so the Changes tab and
+// the diff modal still have every diff of a long turn. Older reads, searches and thoughts go first.
+const MAX_EDIT_ITEMS_PER_MESSAGE = 400;
+// Other items kept when a turn has more edits than the item limit, so the latest activity still shows.
+const MIN_OTHER_ITEMS_PER_MESSAGE = 40;
 
 export type TranscriptReasoning = {
   id: string;
@@ -24,6 +29,10 @@ export type TranscriptTool = {
   sequence: number;
   startedAt?: number;
   completedAt?: number;
+  /** The runtime's tool execution id, when the call ran through Cuppet's tool runtime. */
+  executionId?: string;
+  /** Browser screenshots the runtime stored for this call, loaded with sessions.toolImage. */
+  imageCount?: number;
 };
 
 export type TranscriptStatus = { id: string; type: 'status'; text: string; sequence: number; code?: string };
@@ -315,6 +324,10 @@ function updateTool(items: TranscriptItem[], activity: Record<string, any>, sequ
     startedAt: existing?.startedAt ?? (Number(activity.startedAt) || createdAt),
     ...(closed ? { completedAt: Number(activity.completedAt) || createdAt } : {}),
     ...(typeof activity.details === 'string' && activity.details ? { details: activity.details } : existing?.details ? { details: existing.details } : {}),
+    ...(text(activity.executionId) ? { executionId: text(activity.executionId) } : existing?.executionId ? { executionId: existing.executionId } : {}),
+    ...(Number.isSafeInteger(activity.imageCount) && activity.imageCount > 0
+      ? { imageCount: Math.min(activity.imageCount, 8) }
+      : existing?.imageCount ? { imageCount: existing.imageCount } : {}),
   };
   if (existingIndex < 0) return boundItems([...items, patch]);
   const next = [...items];
@@ -331,7 +344,28 @@ function updateMessageState(state: TranscriptState, messageId: string, updater: 
 
 function boundItems(items: TranscriptItem[]) {
   if (items.length <= MAX_ITEMS_PER_MESSAGE) return items;
-  return orderedTranscriptItems(items).slice(-MAX_ITEMS_PER_MESSAGE);
+  const ordered = orderedTranscriptItems(items);
+  const edits = ordered.filter(isEditItem);
+  if (!edits.length) return ordered.slice(-MAX_ITEMS_PER_MESSAGE);
+  const keptEdits = new Set(edits.slice(-MAX_EDIT_ITEMS_PER_MESSAGE));
+  const others = ordered.filter((item) => !isEditItem(item));
+  const room = Math.max(MIN_OTHER_ITEMS_PER_MESSAGE, MAX_ITEMS_PER_MESSAGE - keptEdits.size);
+  const keptOthers = new Set(others.slice(-room));
+  return ordered.filter((item) => keptEdits.has(item) || keptOthers.has(item));
+}
+
+/** A tool call that may have changed a file, so its diff must survive the item limit. */
+function isEditItem(item: TranscriptItem) {
+  if (item.type !== 'tool' || item.status === 'error') return false;
+  return isEditToolName(item.tool) || Boolean(item.details?.includes('--- ') && item.details.includes('+++ '));
+}
+
+// The edit and write kinds of classifyTool in trace-summary.ts. Kept here because this module
+// is also loaded directly by Node in tests, where it cannot import other renderer modules.
+function isEditToolName(toolName: string) {
+  const name = toolName.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[.:/]/).at(-1) ?? '';
+  if (/(^|[_-])read($|[_-])/.test(name) || /search|grep|find|explore|locate|glob/.test(name)) return false;
+  return /(^|[_-])(edit|patch|diff|write|create)($|[_-])/.test(name);
 }
 
 function mergeReasoningText(previous: string, incoming: string) {

@@ -12,6 +12,7 @@ import { useChatPalette, removeBrowserControlMention } from './use-chat-palette'
 import { GENERAL_SETTINGS_EVENT, readPermissionMode, readSendBehavior } from './behavior-preferences';
 import { assertAttachmentTexts } from '../../shared/attachment-text.mjs';
 import { readComposerAttachment } from './file-attachment';
+import { COMPOSER_ATTACH_EVENT, appendComposerText, type ComposerAttachRequest } from './composer-attach';
 
 const BROWSERCONTROL_MENTION = '@browserControl';
 const MAX_COMPOSER_ATTACHMENTS = 16;
@@ -390,6 +391,37 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
 
 
   useImperativeHandle(ref, () => ({ ingestFiles }));
+
+  // Screenshots from the Browser tab and citations from Files/Changes arrive here; see composer-attach.ts.
+  const attachTargetId = session?.id ?? (draft?.projectId ? `draft:${draft.projectId}` : null);
+  const attachRequestRef = useRef<(request: ComposerAttachRequest) => void>(() => undefined);
+  attachRequestRef.current = (request) => {
+    if (!attachTargetId || request.sessionId !== attachTargetId) return;
+    if (composerRef.current.attachments.length + request.attachments.length > 16) {
+      request.result = 'full';
+      return;
+    }
+    request.result = 'attached';
+    const nextAttachments = [...composerRef.current.attachments, ...request.attachments];
+    const nextText = appendComposerText(composerRef.current.value, request.text ?? '');
+    composerRef.current = { key: composerKey, value: nextText, attachments: nextAttachments };
+    setComposerDrafts((current) => ({ ...current, [composerKey]: { text: nextText, attachments: nextAttachments } }));
+    window.requestAnimationFrame(() => {
+      const input = textarea.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      resize(input);
+    });
+  };
+  useEffect(() => {
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerAttachRequest>).detail;
+      if (detail && Array.isArray(detail.attachments)) attachRequestRef.current(detail);
+    };
+    window.addEventListener(COMPOSER_ATTACH_EVENT, listener);
+    return () => window.removeEventListener(COMPOSER_ATTACH_EVENT, listener);
+  }, []);
 
   return (
     <>

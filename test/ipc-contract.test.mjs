@@ -11,6 +11,10 @@ const sample = {
   object: {}, dimension: 80, paths: ['src/app.js'], answers: [['answer']],
   sessionWindow: { limit: 60, beforeSequence: 100 },
   attachmentIndex: 0,
+  toolImageIndex: 0,
+  bounds: { x: 0, y: 40, width: 420, height: 600 }, browserViewport: 'tablet', browserCommand: 'reload',
+  directoryWindow: { offset: 2000, limit: 2000 }, directoryPaths: ['', 'src'],
+  gitDiffOptions: { scope: 'uncommitted' },
   attachments: [{ name: 'file.txt', path: 'file.txt' }], command: { id: 'status' },
 };
 const at = (object, path) => path.split('.').reduce((item, key) => item[key], object);

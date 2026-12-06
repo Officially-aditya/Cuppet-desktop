@@ -11,8 +11,9 @@ import { RuntimeTstManager } from './runtime-tst-manager.mjs';
 import { closeProviderUsageLedger, providerUsageSummary } from './usage-ledger.mjs';
 import { DELETED_CHAT_PURGE_INTERVAL_MS, DELETED_CHAT_RETENTION_MS, purgeSessionArtifacts } from './session-retention.mjs';
 import { cleanupOwnedProviderSessions } from './providers/session-cleanup.mjs';
-import { listSessionEditedFiles } from './session-edited-files.mjs';
+import { readSessionEdits } from './session-edited-files.mjs';
 import { BrowserControlManager } from './browser-control-manager.mjs';
+import { AppBrowserHost } from './app-browser.mjs';
 import { McpServerManager } from './mcp-manager.mjs';
 import { TurnStore } from './turn-store.mjs';
 import { RunStateProjection } from './run-state-projection.mjs';
@@ -111,8 +112,10 @@ const tst = new RuntimeTstManager({
   },
 });
 const browserControl = new BrowserControlManager({ emit });
+// Requests for the desktop app's Browser tab go to Electron main only: they are not stored or sent to remote devices.
+const appBrowser = new AppBrowserHost({ emit: (event) => write({ kind: 'event', event }) });
 const mcp = new McpServerManager({ emit });
-const runtimeService = new RuntimeService({ database: receiptDatabase.database, databasePath, dataDir, emit, tst, browserControl, mcp, runState, providerRuntimeManager });
+const runtimeService = new RuntimeService({ database: receiptDatabase.database, databasePath, dataDir, emit, tst, browserControl, appBrowser, mcp, runState, providerRuntimeManager });
 const service = {
   async handle(method, params = {}) {
     const context = tstContext(method, params);
@@ -125,7 +128,7 @@ const service = {
     if ((method === 'project.remove' || method === 'project.relocate') && params.projectId) await tst.unregisterProject(params.projectId).catch(() => undefined);
     return result;
   },
-  async close() { await Promise.all([runtimeService.close(), tst.close(), browserControl.close(), mcp.close()]); },
+  async close() { appBrowser.close(); await Promise.all([runtimeService.close(), tst.close(), browserControl.close(), mcp.close()]); },
 };
 remote = new RemoteManager({ dataDir, call: (method, params, context) => handle(method, params, context), emit });
 const purgeTimer = setInterval(() => {
@@ -157,6 +160,9 @@ async function handle(method, params = {}, context = {}) {
     case 'integration.browser.status': return browserControl.status();
     case 'integration.browser.connect': return browserControl.connect();
     case 'integration.browser.disconnect': return browserControl.disconnect();
+    // Sent by Electron main for the workspace panel's Browser tab. Not part of the remote command allowlist.
+    case 'integration.appBrowser.sync': return appBrowser.sync(params);
+    case 'integration.appBrowser.respond': return appBrowser.respond(params);
     // MCP server configuration is pushed by the Electron main process (the only holder of the decrypted values) and is
     // kept in memory only. These methods are not part of the remote command allowlist.
     case 'integration.mcp.sync': return mcp.configure(Array.isArray(params.servers) ? params.servers.slice(0, 16) : []);
@@ -175,8 +181,8 @@ async function handle(method, params = {}, context = {}) {
       if (!sessionId) throw new Error('sessionId is required');
       const session = localState.getSessionSummary(sessionId);
       if (!session) throw new Error(`unknown session: ${sessionId}`);
-      const files = await listSessionEditedFiles(dataDir, sessionId);
-      return { sessionId, projectId: session.projectId ?? null, files };
+      const { files, undone } = await readSessionEdits(dataDir, sessionId);
+      return { sessionId, projectId: session.projectId ?? null, files, undone };
     }
     case 'session.queue.list': return turnStore.listQueued(boundedId(params.sessionId));
     case 'session.queue.cancel': {

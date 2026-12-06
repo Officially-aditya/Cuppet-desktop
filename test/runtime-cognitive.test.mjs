@@ -268,6 +268,7 @@ test('memory slash command returns native TST memories before and after restart 
     for (const legacyResult of [[retained], { records: [retained] }]) {
       result = legacyResult;
       assert.deepEqual((await runtime.handle('memory.query', { sessionId: session.id, query: 'workspace' })).records, [retained]);
+      assert.deepEqual((await runtime.handle('memory.query', { sessionId: session.id, query: { query: 'workspace', limit: 15 } })).records, [retained]);
     }
   } finally { await runtime.close(); await rm(dir, { recursive: true, force: true }); }
 });

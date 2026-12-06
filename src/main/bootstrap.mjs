@@ -3,6 +3,7 @@ import { createIpcRegistrar } from './ipc-boundary.mjs';
 import { installCodexAuthIpc } from './codex-auth.mjs';
 import { installMacAutoUpdater } from './auto-update.mjs';
 import { applyLocalCliEnvironment } from '../runtime/local-cli-environment.mjs';
+import { BROWSER_PARTITION } from './browser-pane.mjs';
 
 if (process.platform === 'win32' && !app.commandLine.hasSwitch('force-color-profile')) {
   app.commandLine.appendSwitch('force-color-profile', 'srgb');
@@ -39,6 +40,9 @@ if (!singleInstance) {
 
 function installSecurityGuards() {
   app.on('web-contents-created', (_event, contents) => {
+    // Pages in the workspace panel's Browser tab may browse the web; browser-pane.mjs sets their own
+    // policy (http and https only, sandboxed, no permissions, no new windows).
+    if (contents.session === session.fromPartition(BROWSER_PARTITION)) return;
     contents.setWindowOpenHandler(({ url }) => {
       if (safeExternalUrl(url)) void shell.openExternal(url).catch(() => undefined);
       return { action: 'deny' };

@@ -6,6 +6,11 @@ import { migrateDatabase } from './database-migrations.mjs';
 const MESSAGE_STATUSES = new Set(['complete', 'streaming', 'stopped', 'interrupted', 'error']);
 const TOOL_STATUSES = new Set(['running', 'complete', 'error', 'rejected']);
 const MESSAGE_COLUMNS = 'id,session_id AS sessionId,sequence,role,content,attachments_json AS attachmentsJson,rate_limit_json AS rateLimitJson,status,created_at AS createdAt,updated_at AS updatedAt';
+// Screenshots kept from browserControl tool results: a few per call, the newest few dozen per chat.
+const MAX_TOOL_IMAGES_PER_EXECUTION = 8;
+const MAX_TOOL_IMAGES_PER_SESSION = 40;
+const MAX_TOOL_IMAGE_DATA_URL = 16 * 1024 * 1024;
+const TOOL_IMAGE_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,[A-Za-z0-9+/]+={0,2}$/;
 const SEARCH_INDEX_BATCH_SIZE = 25;
 const SEARCH_INDEX_BATCH_DELAY_MS = 25;
 
@@ -171,7 +176,7 @@ export class ConversationDatabase {
       history: { hasMore, beforeSequence: messages[0]?.sequence ?? null },
     };
   }
-  appendMessage({id,sessionId,role,content='',attachments=[],status='complete',now=Date.now()}){ if(!MESSAGE_STATUSES.has(status)) throw new Error(`invalid message status: ${status}`); const next=this.#db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS sequence FROM messages WHERE session_id=?').get(sessionId)?.sequence ?? 1; const attachmentsJson = Array.isArray(attachments) && attachments.length ? JSON.stringify(attachments) : null; this.#db.prepare(`INSERT INTO messages (id,session_id,sequence,role,content,attachments_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`).run(id,sessionId,next,role,content,attachmentsJson,status,now,now); this.touchSession(sessionId,now); this.#upsertSearchMessage(id); return this.getMessage(id); }
+  appendMessage({id,sessionId,role,content='',attachments=[],status='complete',now=Date.now(),updatedAt=now}){ if(!MESSAGE_STATUSES.has(status)) throw new Error(`invalid message status: ${status}`); const next=this.#db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS sequence FROM messages WHERE session_id=?').get(sessionId)?.sequence ?? 1; const attachmentsJson = Array.isArray(attachments) && attachments.length ? JSON.stringify(attachments) : null; this.#db.prepare(`INSERT INTO messages (id,session_id,sequence,role,content,attachments_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`).run(id,sessionId,next,role,content,attachmentsJson,status,now,updatedAt); this.touchSession(sessionId,now); this.#upsertSearchMessage(id); return this.getMessage(id); }
   getMessage(id){ if (this.#pendingContent.has(id)) return { ...this.#pendingContent.get(id).message }; const row = this.#db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id=?`).get(id); return hydrateMessage(row); }
   getLatestChatMessage(sessionId, role = null) {
     const roleFilter = role ? 'role=?' : "role<>'system'";
@@ -286,8 +291,12 @@ export class ConversationDatabase {
       for (const message of source.messages) {
         const messageId = `${id}:fork:${message.sequence}:${message.id}`;
         messageMap[message.id] = messageId;
-        this.appendMessage({ id: messageId, sessionId: id, role: message.role, content: message.content, status: message.status, now });
+        // Keep the original send/finish times so the transcript shows when each message actually happened.
+        const createdAt = message.createdAt ?? now;
+        this.appendMessage({ id: messageId, sessionId: id, role: message.role, content: message.content, attachments: message.attachments ?? [], status: message.status, now: createdAt, updatedAt: message.updatedAt ?? createdAt });
       }
+      // appendMessage touched the session with historical times; the fork itself was created now.
+      this.touchSession(id, now);
       for (const entry of source.activities ?? []) {
         const targetMessageId = messageMap[entry.messageId];
         if (!targetMessageId) continue;
@@ -310,6 +319,24 @@ export class ConversationDatabase {
     return this.getToolExecution(id);
   }
   getToolExecution(id){ return this.#db.prepare(`SELECT id,session_id AS sessionId,message_id AS messageId,call_id AS callId,tool_name AS toolName,arguments_json AS argumentsJson,output,status,permission_source AS permissionSource,created_at AS createdAt,updated_at AS updatedAt FROM tool_executions WHERE id=?`).get(id) ?? null; }
+  // Stores the screenshots a tool returned, in order, and drops the chat's oldest ones past the
+  // per-chat limit. Images that are not base64 PNG, JPEG or WebP data URLs, or are too large, are skipped.
+  saveToolExecutionImages(executionId, images, { now = Date.now() } = {}) {
+    const execution = this.getToolExecution(executionId); if (!execution) throw new Error(`unknown tool execution: ${executionId}`);
+    const accepted = (Array.isArray(images) ? images : []).filter((image) => typeof image?.dataUrl === 'string'
+      && image.dataUrl.length <= MAX_TOOL_IMAGE_DATA_URL && TOOL_IMAGE_DATA_URL.test(image.dataUrl)).slice(0, MAX_TOOL_IMAGES_PER_EXECUTION);
+    if (!accepted.length) return 0;
+    this.transaction(() => {
+      const insert = this.#db.prepare('INSERT OR REPLACE INTO tool_execution_images (execution_id,session_id,image_index,mime,data_url,created_at) VALUES (?,?,?,?,?,?)');
+      accepted.forEach((image, index) => insert.run(executionId, execution.sessionId, index, TOOL_IMAGE_DATA_URL.exec(image.dataUrl)[1], image.dataUrl, now));
+      this.#db.prepare(`DELETE FROM tool_execution_images WHERE session_id=? AND rowid NOT IN (
+        SELECT rowid FROM tool_execution_images WHERE session_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?)`).run(execution.sessionId, execution.sessionId, MAX_TOOL_IMAGES_PER_SESSION);
+    });
+    return accepted.length;
+  }
+  getToolExecutionImage(executionId, index) {
+    return this.#db.prepare('SELECT execution_id AS executionId,session_id AS sessionId,image_index AS "index",mime,data_url AS dataUrl FROM tool_execution_images WHERE execution_id=? AND image_index=?').get(executionId, index) ?? null;
+  }
   listToolExecutions(sessionId, { messageIds } = {}) {
     if (Array.isArray(messageIds) && !messageIds.length) return [];
     const filter = Array.isArray(messageIds) ? ` AND message_id IN (${messageIds.map(() => '?').join(',')})` : '';

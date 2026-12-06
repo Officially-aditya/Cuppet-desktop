@@ -57,6 +57,8 @@ export function activityFromToolRuntimeEvent(event) {
     ...(text(source.message) ? { details: text(source.message) } : {}),
     ...(Array.isArray(source.paths) ? { paths: source.paths.slice(0, 64).map(String) } : {}),
     ...(source.mutation !== undefined ? { mutation: Boolean(source.mutation) } : {}),
+    // Screenshots stored for this call, loaded by the transcript through sessions.toolImage.
+    ...(Number.isSafeInteger(source.imageCount) && source.imageCount > 0 ? { imageCount: Math.min(source.imageCount, 8) } : {}),
   };
   if (type === 'tool.started') return providerActivity('activity.tool.opened', base);
   return providerActivity('activity.tool.closed', {

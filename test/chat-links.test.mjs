@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderMarkdown, inlineProjectPath } from '../src/renderer/react/markdown.ts';
-import { isProjectFileTarget, openChatLink, stripLineSuffix } from '../src/renderer/react/project-links.ts';
+import { WORKSPACE_OPEN_LINK_EVENT, extractLineSuffix, isProjectFileTarget, openChatLink, stripLineSuffix } from '../src/renderer/react/project-links.ts';
 
 // A minimal stand-in for a DOM element: closest() resolves to the element itself.
 function link(attributes, href = '') {
@@ -79,4 +79,25 @@ test('a failing native bridge never throws into the click handler', async () => 
   assert.equal(openChatLink('p1', link({ 'data-cuppet-external': 'true' }, 'https://example.com')), true);
   assert.equal(openChatLink('p1', link({ 'data-cuppet-project-file': 'src/a.ts' })), true, 'a synchronous throw is contained too');
   await new Promise((resolve) => setTimeout(resolve, 5));
+});
+
+test('extractLineSuffix reads start line and workspace listener intercepts links when active', () => {
+  assert.equal(extractLineSuffix('src/a.ts:42:5-48'), 42);
+  assert.equal(extractLineSuffix('src/a.ts'), undefined);
+
+  const calls = bridge();
+  const dispatched = [];
+  globalThis.window.dispatchEvent = (event) => {
+    dispatched.push({ type: event.type, detail: event.detail });
+    event.preventDefault();
+    return false;
+  };
+  assert.equal(openChatLink('p1', link({ 'data-cuppet-project-file': 'src/a.ts:27' })), true);
+  assert.equal(openChatLink('p1', link({ 'data-cuppet-external': 'true' }, 'https://localhost:3000')), true);
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[0].type, WORKSPACE_OPEN_LINK_EVENT);
+  assert.deepEqual(dispatched[0].detail, { type: 'file', projectId: 'p1', path: 'src/a.ts', line: 27 });
+  assert.deepEqual(dispatched[1].detail, { type: 'browser', projectId: 'p1', url: 'https://localhost:3000' });
+  assert.deepEqual(calls.files, []);
+  assert.deepEqual(calls.external, []);
 });

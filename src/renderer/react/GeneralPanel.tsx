@@ -2,6 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import type { BrowserControlStatus } from '../types';
 import { SelectControl } from './SelectControl';
 import {
+  WORKSPACE_PANEL_SETTING_EVENT,
+  readWorkspaceLinksEnabled,
+  readWorkspacePanelEnabled,
+  writeWorkspaceLinksEnabled,
+  writeWorkspacePanelEnabled,
+} from './workspace-panel-state';
+
+import {
   readPermissionMode,
   readSendBehavior,
   writePermissionMode,
@@ -13,8 +21,19 @@ import {
 export function GeneralPanel() {
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(() => readPermissionMode());
   const [sendBehavior, setSendBehavior] = useState<SendBehavior>(() => readSendBehavior());
+  const [workspacePanel, setWorkspacePanel] = useState(readWorkspacePanelEnabled);
+  const [workspaceLinks, setWorkspaceLinks] = useState(readWorkspaceLinksEnabled);
   const [browserControl, setBrowserControl] = useState<BrowserControlStatus | null>(null);
   const [browserBusy, setBrowserBusy] = useState(false);
+
+  useEffect(() => {
+    const sync = () => {
+      setWorkspacePanel(readWorkspacePanelEnabled());
+      setWorkspaceLinks(readWorkspaceLinksEnabled());
+    };
+    window.addEventListener(WORKSPACE_PANEL_SETTING_EVENT, sync);
+    return () => window.removeEventListener(WORKSPACE_PANEL_SETTING_EVENT, sync);
+  }, []);
 
   const changePermissionMode = (value: string) => {
     const next: PermissionMode = value === 'full' ? 'full' : value === 'auto' ? 'auto' : 'default';
@@ -91,6 +110,20 @@ export function GeneralPanel() {
           />
         </div>
       </div>
+    </div>
+
+    <div className="settings-card general-settings-card">
+      <div className="settings-card-heading">
+        <div><h3>Workspace panel</h3><p>Show Files, Changes, Browser and the project graph beside project chats.</p></div>
+      </div>
+      <label className="settings-toggle-row">
+        <div><strong>Workspace panel (preview)</strong><span>Show Files, Changes, Browser and the project graph in a resizable right-hand panel instead of a floating overlay.</span></div>
+        <input type="checkbox" checked={workspacePanel} onChange={(event) => { writeWorkspacePanelEnabled(event.target.checked); setWorkspacePanel(event.target.checked); }} />
+      </label>
+      <label className="settings-toggle-row">
+        <div><strong>Open chat links in workspace panel</strong><span>Open clicked project file references in the Files tab and web links in the Browser tab instead of external apps.</span></div>
+        <input type="checkbox" disabled={!workspacePanel} checked={workspaceLinks} onChange={(event) => { writeWorkspaceLinksEnabled(event.target.checked); setWorkspaceLinks(event.target.checked); }} />
+      </label>
     </div>
 
     <div className="settings-card general-settings-card integrations-card">

@@ -227,6 +227,10 @@ for (const [path, channel] of [
     "cuppet:session:attachment"
   ],
   [
+    "sessions.toolImage",
+    "cuppet:session:tool-image"
+  ],
+  [
     "sessions.search",
     "cuppet:session:search"
   ],
@@ -317,6 +321,66 @@ for (const [path, channel] of [
   [
     "projects.remove",
     "cuppet:project:remove"
+  ],
+  [
+    "projects.listDirectory",
+    "cuppet:project:list-directory"
+  ],
+  [
+    "projects.readFile",
+    "cuppet:project:read-file"
+  ],
+  [
+    "projects.searchFiles",
+    "cuppet:project:search-files"
+  ],
+  [
+    "projects.gitDiff",
+    "cuppet:project:git-diff"
+  ],
+  [
+    "projects.watchDirectories",
+    "cuppet:project:watch-directories"
+  ],
+  [
+    "browser.state",
+    "cuppet:browser:state"
+  ],
+  [
+    "browser.show",
+    "cuppet:browser:show"
+  ],
+  [
+    "browser.hide",
+    "cuppet:browser:hide"
+  ],
+  [
+    "browser.cover",
+    "cuppet:browser:cover"
+  ],
+  [
+    "browser.navigate",
+    "cuppet:browser:navigate"
+  ],
+  [
+    "browser.command",
+    "cuppet:browser:command"
+  ],
+  [
+    "browser.capture",
+    "cuppet:browser:capture"
+  ],
+  [
+    "browser.devServers",
+    "cuppet:browser:dev-servers"
+  ],
+  [
+    "browser.revealDownload",
+    "cuppet:browser:reveal-download"
+  ],
+  [
+    "browser.setAgentAccess",
+    "cuppet:browser:set-agent-access"
   ],
   [
     "terminal.start",
@@ -413,6 +477,30 @@ for (const [path, channel] of [
   [
     "terminal.onEvent",
     "cuppet:terminal:event"
+  ],
+  [
+    "browser.onState",
+    "cuppet:browser:state"
+  ],
+  [
+    "browser.onFocusAddress",
+    "cuppet:browser:focus-address"
+  ],
+  [
+    "browser.onAppShortcut",
+    "cuppet:browser:app-shortcut"
+  ],
+  [
+    "browser.onDownload",
+    "cuppet:browser:download"
+  ],
+  [
+    "browser.onAgentActivity",
+    "cuppet:browser:agent"
+  ],
+  [
+    "projects.onFilesChanged",
+    "cuppet:projects:files-changed"
   ],
   [
     "native.onOpenSession",

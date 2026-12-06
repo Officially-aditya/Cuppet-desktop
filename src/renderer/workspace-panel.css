@@ -1,0 +1,905 @@
+/* Workspace panel: a third grid column beside the chat, behind the
+   "Workspace panel (preview)" setting. Without the shell header the panel
+   falls back to a flex item at the end of .react-app. */
+
+.cuppet-shell-header .react-app.workspace-panel-open {
+  grid-template-columns: auto minmax(0,1fr) auto;
+}
+
+/* Let the titlebar's workspace area span the chat and panel columns. */
+.cuppet-shell-header .shell-panel-header-workspace {
+  grid-column: 2 / -1;
+}
+
+.workspace-panel {
+  --wp-hairline: color-mix(in srgb, var(--text) 9%, transparent);
+  --wp-surface: color-mix(in srgb, var(--text) 4%, transparent);
+  --wp-surface-hover: color-mix(in srgb, var(--text) 7.5%, transparent);
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 300px;
+  max-width: max(300px, calc(100vw - var(--workspace-panel-reserved, 560px)));
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-glass-bg, var(--bg-main-surface));
+  backdrop-filter: blur(32px) saturate(210%) contrast(106%);
+  -webkit-backdrop-filter: blur(32px) saturate(210%) contrast(106%);
+  color: var(--text);
+  border-left: 1px solid var(--glass-border, var(--wp-hairline));
+  overflow: hidden;
+}
+
+.react-app:has(.shell-panel-header.is-non-mac) .workspace-panel {
+  background: var(--bg-main-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.cuppet-shell-header .workspace-panel {
+  grid-column: 3;
+  grid-row: 2;
+}
+
+@media (max-width: 860px) {
+  .cuppet-shell-header .react-app.workspace-panel-open {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .cuppet-shell-header .shell-panel-header-workspace {
+    grid-column: 2;
+  }
+
+  .workspace-panel,
+  .cuppet-shell-header .workspace-panel {
+    position: absolute;
+    top: 38px;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-chrome);
+    max-width: calc(100vw - 44px);
+    height: auto;
+    box-shadow: -12px 0 36px var(--shadow-color);
+  }
+}
+
+.workspace-panel-resizer {
+  position: absolute;
+  z-index: var(--z-chrome);
+  top: 0;
+  left: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.workspace-panel-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+  transition: background .12s ease;
+}
+
+.workspace-panel-resizer:hover::after,
+.workspace-panel-resizer:focus-visible::after,
+body.workspace-panel-resizing .workspace-panel-resizer::after {
+  background: var(--accent);
+}
+
+body.workspace-panel-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body.workspace-panel-resizing iframe {
+  pointer-events: none;
+}
+
+.workspace-panel-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--wp-hairline);
+}
+
+.workspace-panel-titlebar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--text);
+}
+
+.workspace-panel-heading {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.workspace-panel-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.workspace-panel-home-btn {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+}
+
+.workspace-panel-home-btn:hover {
+  background: var(--glass-pill-hover, var(--surface-hover));
+  color: var(--text);
+}
+
+.workspace-panel-home-btn.active {
+  background: var(--glass-pill-hover, var(--surface-hover));
+  color: var(--text);
+}
+
+.workspace-panel-tab-group {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding-right: 3px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  transition: background .14s ease;
+}
+
+.workspace-panel-tab-group:hover {
+  background: var(--glass-pill-hover, var(--surface-hover));
+}
+
+.workspace-panel-tab-group.active {
+  background: var(--surface-active, var(--surface-hover));
+}
+
+.workspace-panel-tab {
+  flex: 0 0 auto;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 5px 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color .12s ease;
+}
+
+.workspace-panel-tab-group:hover .workspace-panel-tab,
+.workspace-panel-tab.active {
+  color: var(--text);
+}
+
+.workspace-panel-tab-close {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity .12s ease, background .12s ease, color .12s ease;
+}
+
+.workspace-panel-tab-group:hover .workspace-panel-tab-close,
+.workspace-panel-tab-group.active .workspace-panel-tab-close,
+.workspace-panel-tab-close:focus-visible {
+  opacity: 0.9;
+}
+
+.workspace-panel-tab-close:hover {
+  background: var(--wp-surface-hover);
+  color: var(--text);
+  opacity: 1;
+}
+
+.workspace-panel-tab-close svg {
+  width: 11px;
+  height: 11px;
+}
+
+.workspace-panel-tab-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  opacity: .82;
+}
+
+.workspace-panel-tab.active .workspace-panel-tab-icon {
+  opacity: 1;
+}
+
+.workspace-panel-tab:focus-visible,
+.workspace-panel-home-btn:focus-visible,
+.workspace-panel-tab-close:focus-visible,
+.workspace-panel-close:focus-visible,
+.workspace-nav-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.workspace-panel-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--wp-surface-hover);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-panel-tab.active .workspace-panel-tab-count {
+  background: var(--surface-active);
+  color: var(--text);
+}
+
+/* Files changed in the chat since the Changes tab was last open. */
+.workspace-panel-tab-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.workspace-panel-close {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.workspace-panel-close:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.workspace-panel-close svg {
+  width: 14px;
+  height: 14px;
+}
+
+.workspace-panel-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-panel-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-panel-pane[hidden] {
+  display: none;
+}
+
+/* List-first navigation matching the left sidebar's clean nav-button style (no boxes or descriptions). */
+.workspace-home {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.workspace-home-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 27px;
+  padding: 2px 7px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.workspace-home-branch {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted);
+}
+
+.workspace-home-list {
+  display: grid;
+  gap: 1px;
+}
+
+.workspace-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s cubic-bezier(0.16, 1, 0.3, 1), color 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.workspace-nav-item .workspace-panel-tab-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  opacity: 0.9;
+}
+
+.workspace-nav-item:hover {
+  background: var(--glass-pill-hover, var(--surface-hover));
+  color: var(--text);
+}
+
+.workspace-nav-item.is-open {
+  color: var(--text);
+}
+
+.workspace-nav-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-nav-count {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shared horizontal splitter between list and detail panes in Files & Changes tabs. */
+.panel-split-resizer {
+  position: relative;
+  flex: 0 0 6px;
+  cursor: row-resize;
+  touch-action: none;
+  background: transparent;
+  border-top: 1px solid var(--wp-hairline);
+  outline: none;
+}
+
+.panel-split-resizer::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  width: 28px;
+  height: 2px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: transparent;
+  transition: background .12s ease;
+}
+
+.panel-split-resizer:hover::after,
+.panel-split-resizer:focus-visible::after {
+  background: var(--accent);
+}
+
+/* Embedded Memory tab: knowledge records & semantic telemetry instead of duplicating the Files tree. */
+.memory-sidebar.memory-sidebar-embedded,
+.cuppet-shell-header .memory-sidebar.memory-sidebar-embedded {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.memory-panel-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--wp-hairline);
+}
+
+.memory-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--wp-surface);
+}
+
+.memory-segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease, box-shadow .12s ease;
+}
+
+.memory-segmented-btn:hover {
+  color: var(--text);
+}
+
+.memory-segmented-btn.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow-ink) 18%, transparent);
+}
+
+.memory-pill-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--wp-surface-hover);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.memory-add-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.memory-add-btn:hover,
+.memory-add-btn.active {
+  background: var(--surface-active);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.memory-panel-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.memory-compose-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.memory-compose-input,
+.memory-compose-textarea,
+.memory-filter-input {
+  width: 100%;
+  min-height: 0;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 7px;
+  background: var(--surface-inset);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.memory-compose-input,
+.memory-filter-input {
+  height: 28px;
+  padding: 0 9px;
+}
+
+.memory-compose-textarea {
+  padding: 7px 9px;
+  resize: vertical;
+}
+
+.memory-compose-input:focus,
+.memory-compose-textarea:focus,
+.memory-filter-input:focus {
+  border-color: var(--accent);
+}
+
+.memory-compose-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.memory-pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.memory-pin-toggle input {
+  min-height: 0;
+  margin: 0;
+}
+
+.memory-save-btn {
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.memory-save-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.memory-filter-bar {
+  display: flex;
+}
+
+.memory-filter-input {
+  background: var(--wp-surface);
+  border-color: transparent;
+}
+
+.memory-inline-notice {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--wp-surface);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.memory-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.memory-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 10px;
+  background: var(--panel);
+  transition: border-color .12s ease;
+}
+
+.memory-card.pinned {
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.memory-card.stale {
+  border-color: color-mix(in srgb, var(--warning) 40%, transparent);
+}
+
+.memory-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.memory-card-key {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.memory-card-badges {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.memory-scope-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--wp-surface-hover);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.memory-scope-badge.accent {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.memory-scope-badge.ready {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+}
+
+.memory-scope-badge.warn {
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  color: var(--warning);
+}
+
+.memory-card-value {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.memory-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.memory-card-spacer {
+  flex: 1 1 auto;
+}
+
+.memory-card-chip,
+.memory-card-action {
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.memory-card-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.memory-card-chip:hover,
+.memory-card-action:hover {
+  background: var(--wp-surface-hover);
+  color: var(--text);
+}
+
+.memory-card-action.danger:hover {
+  color: var(--diff-del);
+}
+
+.memory-empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 26px 16px;
+  border: 1px dashed var(--wp-hairline);
+  border-radius: 12px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.memory-empty-state svg {
+  width: 22px;
+  height: 22px;
+  color: var(--purple);
+  opacity: 0.85;
+}
+
+.memory-empty-state span {
+  max-width: 28ch;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.memory-embedded-activity {
+  margin-top: 4px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--wp-hairline);
+}
+
+.memory-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.memory-metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 11px;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.memory-metric-label {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memory-metric-value {
+  font-size: 17px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.memory-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.memory-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.memory-status-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.memory-status-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.memory-graph-stage-inline {
+  position: relative;
+  height: 260px;
+  min-height: 220px;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.memory-sidebar.memory-sidebar-embedded .memory-node-inspector {
+  position: static;
+  margin: 8px 0 0;
+  flex: 0 0 auto;
+  pointer-events: auto;
+}
+
+.memory-inspector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.memory-inspector-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.memory-inspector-action {
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--wp-hairline);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.memory-inspector-action:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}

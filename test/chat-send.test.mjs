@@ -9,6 +9,15 @@ const source = await readFile(new URL('../src/renderer/react/App.tsx', import.me
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
+const workspacePanelState = ts.transpileModule(await readFile(new URL('../src/renderer/react/workspace-panel-state.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+}).outputText;
+
+function loadWorkspacePanelState(globals) {
+  const exports = {};
+  vm.runInNewContext(workspacePanelState, { exports, ...globals });
+  return exports;
+}
 
 function deferred() {
   let resolve, reject;
@@ -41,12 +50,28 @@ async function fixture({ activeSession = null, running = false, executeError = n
   };
   const jsx = (type, props) => ({ type, props });
   const exports = {};
+  const localStorage = { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) };
+  const window = { cuppet: {
+    health: async () => ({ ok: true }),
+    projects: { list: async () => [], open: async () => {} },
+    sessions: {
+      create: () => created.promise,
+      delete: (id) => { deletions.push(id); return deleted.promise; },
+      send: (...args) => { sends.push(args); return sent.promise; },
+    },
+    cognitive: { status: async () => ({}), modeGet: (id) => modeLoads.get(id)?.promise ?? Promise.resolve({ mode: 'build' }),
+      modeSet: async () => ({}), orchestratorSet: async () => ({}) },
+    commands: { list: async () => listCommands(), execute: async (...args) => { executions.push(args); if (executeError) throw executeError; return executeResult ?? { result: { accepted: true } }; } },
+    permissions: { list: async () => [] },
+    questions: { list: async () => [] },
+  } };
   vm.runInNewContext(compiled, {
     exports,
     require(name) {
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name === './ChatPane') return { ChatPane };
+      if (name === './workspace-panel-state') return loadWorkspacePanelState({ localStorage, window });
       if (name === './client-session-state') return {
         useClientSessions: () => sessions,
         useClientUnreadSessions: () => new Set(),
@@ -70,21 +95,8 @@ async function fixture({ activeSession = null, running = false, executeError = n
       };
       return {};
     },
-    localStorage: { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
-    window: { cuppet: {
-      health: async () => ({ ok: true }),
-      projects: { list: async () => [], open: async () => {} },
-      sessions: {
-        create: () => created.promise,
-        delete: (id) => { deletions.push(id); return deleted.promise; },
-        send: (...args) => { sends.push(args); return sent.promise; },
-      },
-      cognitive: { status: async () => ({}), modeGet: (id) => modeLoads.get(id)?.promise ?? Promise.resolve({ mode: 'build' }),
-        modeSet: async () => ({}), orchestratorSet: async () => ({}) },
-      commands: { list: async () => listCommands(), execute: async (...args) => { executions.push(args); if (executeError) throw executeError; return executeResult ?? { result: { accepted: true } }; } },
-      permissions: { list: async () => [] },
-      questions: { list: async () => [] },
-    } },
+    localStorage,
+    window,
   });
   const render = () => {
     stateIndex = 0;
