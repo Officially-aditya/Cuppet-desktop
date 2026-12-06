@@ -200,9 +200,24 @@
   height: 15px;
 }
 
+.message-timestamp {
+  margin-right: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 24px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+
 .message:hover .message-copy-button,.message:focus-within .message-copy-button {
   opacity: 1;
   pointer-events: auto;
+}
+
+.message:hover .message-timestamp,.message:focus-within .message-timestamp {
+  opacity: 1;
 }
 
 .message-copy-button:hover {

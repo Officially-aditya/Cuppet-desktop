@@ -4,6 +4,7 @@ import { access, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, posix as posixPath, win32 as win32Path } from 'node:path';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
+import { StringDecoder } from 'node:string_decoder';
 
 const require = createRequire(import.meta.url);
 let pty = null;
@@ -21,6 +22,8 @@ export class ProjectTerminalManager {
   #usePty;
   #sessions = new Map();
   #startTokens = new Map();
+  // Owners whose `destroyed` cleanup is registered. One listener per renderer, not per start.
+  #watchedOwners = new Set();
 
   constructor({ request, spawnProcess = spawn, usePty = true, ptyModule = pty } = {}) {
     if (typeof request !== 'function') throw new TypeError('ProjectTerminalManager requires a runtime request function');
@@ -116,13 +119,16 @@ export class ProjectTerminalManager {
       sender,
       child,
       ptyProcess,
+      pty: Boolean(ptyProcess),
       closed: false,
       startedAt: Date.now(),
     };
     this.#sessions.set(sessionId, session);
 
     if (ptyProcess) {
-      ptyProcess.onData((data) => this.#emitOutput(session, 'stdout', data));
+      // The Python fallback delivers raw bytes, so a UTF-8 character can straddle two chunks.
+      const decoder = new StringDecoder('utf8');
+      ptyProcess.onData((data) => this.#emitOutput(session, 'stdout', Buffer.isBuffer(data) ? decoder.write(data) : data));
       ptyProcess.onExit(({ exitCode, signal }) => {
         const alreadyClosed = session.closed;
         session.closed = true;
@@ -135,20 +141,34 @@ export class ProjectTerminalManager {
         this.#sessions.delete(session.id);
       });
     } else if (child) {
-      child.stdout?.on('data', (chunk) => this.#emitOutput(session, 'stdout', chunk));
-      child.stderr?.on('data', (chunk) => this.#emitOutput(session, 'stderr', chunk));
+      const stdout = new StringDecoder('utf8');
+      const stderr = new StringDecoder('utf8');
+      child.stdout?.on('data', (chunk) => this.#emitOutput(session, 'stdout', Buffer.isBuffer(chunk) ? stdout.write(chunk) : chunk));
+      child.stderr?.on('data', (chunk) => this.#emitOutput(session, 'stderr', Buffer.isBuffer(chunk) ? stderr.write(chunk) : chunk));
       child.on('error', (error) => {
         this.#emit(session, { type: 'error', message: cleanError(error) });
+        // A shell that never spawned emits no `exit`, so close the session here.
+        if (child.pid === undefined && !session.closed) {
+          session.closed = true;
+          this.#emit(session, { type: 'exit', code: null, signal: null });
+          this.#sessions.delete(session.id);
+        }
       });
       child.on('exit', (code, signal) => {
+        if (session.closed && !this.#sessions.has(session.id)) return;
         session.closed = true;
         this.#emit(session, { type: 'exit', code: Number.isInteger(code) ? code : null, signal: signal || null });
         this.#sessions.delete(session.id);
       });
     }
 
-    if (typeof sender.once === 'function') {
-      sender.once('destroyed', () => this.stopOwner(sender.id));
+    if (typeof sender.once === 'function' && !this.#watchedOwners.has(sender.id)) {
+      this.#watchedOwners.add(sender.id);
+      const ownerId = sender.id;
+      sender.once('destroyed', () => {
+        this.#watchedOwners.delete(ownerId);
+        this.stopOwner(ownerId);
+      });
     }
 
     return terminalDescriptor(session);
@@ -239,7 +259,8 @@ export class ProjectTerminalManager {
   #emitOutput(session, stream, chunk) {
     const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
     if (!text) return;
-    this.#emit(session, { type: 'output', stream, data: truncateUtf8(text, MAX_EVENT_BYTES) });
+    // Large chunks are split across events. Dropping the excess would lose shell output.
+    for (const part of splitUtf8(text, MAX_EVENT_BYTES)) this.#emit(session, { type: 'output', stream, data: part });
   }
 
   #emit(session, payload) {
@@ -362,6 +383,7 @@ function terminalDescriptor(session) {
     cwd: session.root,
     shell: session.shell,
     startedAt: session.startedAt,
+    pty: Boolean(session.pty),
   };
 }
 
@@ -369,10 +391,23 @@ function boundedId(value) {
   return typeof value === 'string' ? value.trim().slice(0, 256) : '';
 }
 
-function truncateUtf8(value, maxBytes) {
-  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value;
-  const buffer = Buffer.from(value, 'utf8').subarray(0, maxBytes);
-  return buffer.toString('utf8').replace(/\uFFFD$/u, '');
+export function splitUtf8(value, maxBytes) {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return [value];
+  const parts = [];
+  let part = '';
+  let bytes = 0;
+  for (const character of value) {
+    const size = Buffer.byteLength(character, 'utf8');
+    if (bytes + size > maxBytes && part) {
+      parts.push(part);
+      part = '';
+      bytes = 0;
+    }
+    part += character;
+    bytes += size;
+  }
+  if (part) parts.push(part);
+  return parts;
 }
 
 function cleanError(error) {
@@ -405,9 +440,10 @@ if pid == 0:
 fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
 
 ctrl_buf = b''
+watched = [0, 3, master_fd]
 try:
     while True:
-        rfds, _, _ = select.select([0, 3, master_fd], [], [])
+        rfds, _, _ = select.select(watched, [], [])
         if master_fd in rfds:
             try:
                 data = os.read(master_fd, 4096)
@@ -427,7 +463,8 @@ try:
             try:
                 cdata = os.read(3, 1024)
                 if not cdata:
-                    pass
+                    # A closed resize pipe stays readable; keep selecting on it and the loop spins.
+                    watched.remove(3)
                 else:
                     ctrl_buf += cdata
                     while b'\\n' in ctrl_buf:
@@ -443,12 +480,21 @@ try:
                                 except ProcessLookupError: pass
                             except Exception: pass
             except OSError:
-                pass
+                if 3 in watched: watched.remove(3)
 finally:
     try: os.close(master_fd)
     except Exception: pass
     try: os.close(3)
     except Exception: pass
+
+# Report the shell's exit status, not this helper's.
+code = 0
+try:
+    _, status = os.waitpid(pid, 0)
+    if os.WIFEXITED(status): code = os.WEXITSTATUS(status)
+    elif os.WIFSIGNALED(status): code = 128 + os.WTERMSIG(status)
+except Exception: pass
+sys.exit(code)
 `;
 
   const child = spawn('python3', ['-c', pyCode, String(cols), String(rows), shell, cwd], {

@@ -450,6 +450,8 @@ export type TerminalSession = {
   cwd: string;
   shell: string;
   startedAt: number;
+  /** False when the shell runs on plain pipes because no PTY could be created. */
+  pty?: boolean;
 };
 
 export type TerminalEvent = {

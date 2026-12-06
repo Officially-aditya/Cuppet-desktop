@@ -296,6 +296,14 @@ function MessageView({
   const { files: editedFiles, rawDiff } = useMemo(() => assistant ? collectTurnDiff(diffTrace) : EMPTY_TURN_DIFF, [assistant, diffTrace]);
   const screenshots = useMemo(() => assistant ? collectToolScreenshots(trace) : null, [assistant, trace]);
 
+  const finishedAt = useMemo(() => {
+    if (!canCopy) return null;
+    const value = assistant
+      ? Number(message.updatedAt) || completedAt || Number(message.createdAt)
+      : Number(message.createdAt);
+    return value && Number.isFinite(value) ? new Date(value) : null;
+  }, [canCopy, assistant, message.createdAt, message.updatedAt, completedAt]);
+
   const copySummary = async () => {
     if (!canCopy) return;
     try {
@@ -428,6 +436,11 @@ function MessageView({
       {!traceOpen && turnLimit?.type === 'status' && <div className="message-trace-reasoning" role="status">{turnLimit.text}</div>}
       {canCopy && (
         <div className="message-footer-actions message-footer-copy">
+          {finishedAt && (
+            <time className="message-timestamp" dateTime={finishedAt.toISOString()} title={finishedAt.toLocaleString()}>
+              {formatMessageTime(finishedAt)}
+            </time>
+          )}
           <button
             type="button"
             className={`message-copy-button${copied ? ' copied' : ''}`}
@@ -443,6 +456,18 @@ function MessageView({
       )}
     </article>
   );
+}
+
+function formatMessageTime(date: Date): string {
+  const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return time;
+  const day = date.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+  });
+  return `${day}, ${time}`;
 }
 
 function RateLimitNotice({ message, onContinue, disabled = false }: {

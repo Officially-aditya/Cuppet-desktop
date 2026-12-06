@@ -137,3 +137,15 @@
 .project-terminal:focus-within {
   border-top-color: var(--focus-ring);
 }
+
+/* xterm.css is not in a layer, so it outranks the layered reduce-motion rules. Important
+   declarations in a layer beat unlayered ones, which stops the caret blinking. */
+.reduce-motion .project-terminal .xterm-cursor {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-terminal .xterm-cursor {
+    animation: none !important;
+  }
+}

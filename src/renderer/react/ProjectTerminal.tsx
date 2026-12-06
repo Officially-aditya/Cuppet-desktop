@@ -4,8 +4,9 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { Project, TerminalSession, TerminalEvent } from '../types';
 import { APPEARANCE_CHANGED_EVENT, terminalAppearance } from './appearance';
+import { isTerminalToggle, terminalKeyAction, terminalToggleLabel } from './terminal-keys';
 
-
+type Status = 'idle' | 'starting' | 'ready' | 'exited' | 'error';
 
 type Props = {
   project: Project | null;
@@ -15,6 +16,7 @@ type Props = {
 
 export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props) {
   const terminal = window.cuppet.terminal;
+  const isMac = window.cuppet.native?.platform === 'darwin';
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = openProp ?? uncontrolledOpen;
   const [height, setHeight] = useState(() => window.innerHeight <= 700 ? 190 : 250);
@@ -34,7 +36,12 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
   }, []);
 
   const [session, setSession] = useState<TerminalSession | null>(null);
-  const [status, setStatus] = useState<'idle' | 'starting' | 'ready' | 'exited' | 'error'>('idle');
+  const [status, setStatus] = useState<Status>('idle');
+  const statusRef = useRef<Status>('idle');
+  useEffect(() => { statusRef.current = status; }, [status]);
+  // The size last sent to the shell. Every resize makes the shell redraw its prompt, so only
+  // real changes are sent.
+  const sentSize = useRef<{ sessionId: string; cols: number; rows: number } | null>(null);
   const terminalContainerRef = useRef<HTMLDivElement | null>(null);
   const xtermRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -51,7 +58,8 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
 
   useEffect(() => { sessionRef.current = session; }, [session]);
 
-  // Handle project switch: only trigger when project?.id actually changes
+  // Handle project switch: only trigger when project?.id actually changes. The start effect
+  // below opens the new project's shell.
   useEffect(() => {
     const currentId = project?.id ?? null;
     if (prevProjectIdRef.current === currentId) return;
@@ -61,15 +69,13 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
     const active = sessionRef.current;
     sessionRef.current = null;
     setSession(null);
+    statusRef.current = 'idle';
     setStatus('idle');
     if (active && terminal) void terminal.stop(active.sessionId).catch(() => undefined);
     if (xtermRef.current) {
       xtermRef.current.reset();
     }
-    if (open && currentId) {
-      void startTerminal(currentId);
-    }
-  }, [project?.id, terminal, open]);
+  }, [project?.id, terminal]);
 
   // Listen to terminal backend events
   useEffect(() => {
@@ -81,9 +87,12 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
         xtermRef.current?.write(event.data);
       } else if (event.type === 'exit') {
         setStatus('exited');
+        statusRef.current = 'exited';
         setSession(null);
         sessionRef.current = null;
-        xtermRef.current?.write('\r\n\x1b[90m[Process completed]\x1b[0m\r\n');
+        sentSize.current = null;
+        const code = typeof event.code === 'number' && event.code !== 0 ? ` with code ${event.code}` : '';
+        xtermRef.current?.write(`\r\n\x1b[90m[Process exited${code}. Press Enter to start a new shell.]\x1b[0m\r\n`);
       } else if (event.type === 'error') {
         setStatus('error');
         xtermRef.current?.write(`\r\n\x1b[31m${event.message || 'Terminal error'}\x1b[0m\r\n`);
@@ -137,32 +146,45 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
 
     term.onData((data) => {
       const active = sessionRef.current;
-      if (!active || !terminal) return;
+      if (!terminal) return;
+      if (!active) {
+        // After the shell exits, Enter starts a new one instead of respawning on its own, so a
+        // shell that exits at startup cannot loop.
+        const current = statusRef.current;
+        if ((current === 'exited' || current === 'error') && data.includes('\r')) {
+          term.reset();
+          void startTerminal(projectIdRef.current || 'default');
+        }
+        return;
+      }
       void terminal.write(active.sessionId, data).catch(() => undefined);
     });
 
-    // Keyboard shortcuts: ⌘C to copy selection, ⌘V to paste, ⌘K to clear, ⌘J to toggle
     term.attachCustomKeyEventHandler((event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'j') {
-        return false;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && term.hasSelection()) {
-        void window.cuppet?.native?.copyText(term.getSelection()).catch(() => undefined);
-        return false;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      const action = terminalKeyAction(event, isMac, term.hasSelection());
+      if (!action) return true;
+      // Returning false leaves the key to the browser: the window listener toggles the panel
+      // and the textarea's native paste event reaches xterm.
+      if (event.type !== 'keydown') return false;
+      if (action === 'copy') {
+        const selection = term.getSelection();
+        if (selection) void window.cuppet?.native?.copyText(selection).catch(() => undefined);
+        // Windows and Linux: once copied, the next Ctrl+C interrupts again.
+        if (!isMac) term.clearSelection();
+        event.preventDefault();
+      } else if (action === 'clear') {
         term.clear();
-        return false;
+        event.preventDefault();
       }
-      return true;
+      return false;
     });
-  }, [terminal]);
+  }, [terminal, isMac]);
 
-  // Start terminal session if open and no session exists
+  // Start a shell when the panel opens. After an exit or a failed start, wait for Enter.
   useEffect(() => {
     if (!open) return;
     initTerminal();
-    if (!session && status !== 'starting') {
+    if (!session && status === 'idle') {
       void startTerminal(project?.id || 'default');
     }
   }, [open, project?.id, session, status, initTerminal]);
@@ -183,10 +205,7 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
         }
         fitAddonRef.current?.fit();
         xtermRef.current?.focus();
-        const active = sessionRef.current;
-        if (active && terminal && xtermRef.current && xtermRef.current.cols > 0 && xtermRef.current.rows > 0) {
-          void terminal.resize(active.sessionId, xtermRef.current.cols, xtermRef.current.rows).catch(() => undefined);
-        }
+        syncSize();
       } catch {}
     });
 
@@ -202,10 +221,7 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
       if (!xtermRef.current || !fitAddonRef.current) return;
       try {
         fitAddonRef.current.fit();
-        const active = sessionRef.current;
-        if (active && terminal && xtermRef.current.cols > 0 && xtermRef.current.rows > 0) {
-          void terminal.resize(active.sessionId, xtermRef.current.cols, xtermRef.current.rows).catch(() => undefined);
-        }
+        syncSize();
       } catch {}
     });
 
@@ -213,20 +229,31 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
     return () => observer.disconnect();
   }, [open, terminal]);
 
-  // ⌘J shortcut to toggle terminal
+  // Cmd+J (Ctrl+J on Windows and Linux) toggles the terminal.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'j') return;
+      if (!isTerminalToggle(event, isMac)) return;
       event.preventDefault();
       setOpen((current) => !current);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setOpen]);
+  }, [setOpen, isMac]);
+
+  function syncSize() {
+    const term = xtermRef.current;
+    const active = sessionRef.current;
+    if (!term || !active || !terminal || term.cols <= 0 || term.rows <= 0) return;
+    const last = sentSize.current;
+    if (last && last.sessionId === active.sessionId && last.cols === term.cols && last.rows === term.rows) return;
+    sentSize.current = { sessionId: active.sessionId, cols: term.cols, rows: term.rows };
+    void terminal.resize(active.sessionId, term.cols, term.rows).catch(() => undefined);
+  }
 
   async function startTerminal(projectId: string = 'default') {
     if (!terminal) return;
     const generation = ++startGeneration.current;
+    statusRef.current = 'starting';
     setStatus('starting');
     try {
       const cols = xtermRef.current?.cols && xtermRef.current.cols > 0 ? xtermRef.current.cols : 80;
@@ -239,19 +266,23 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
       }
       setSession(next);
       sessionRef.current = next;
+      sentSize.current = { sessionId: next.sessionId, cols, rows };
+      statusRef.current = 'ready';
       setStatus('ready');
+      // A PTY already turns \n into \r\n. Converting again breaks full-screen programs such as
+      // vim and less, which move the cursor down with a bare \n. Plain pipes still need it.
+      if (xtermRef.current) xtermRef.current.options.convertEol = next.pty === false;
       if (xtermRef.current && fitAddonRef.current) {
         try {
           fitAddonRef.current.fit();
-          if (xtermRef.current.cols > 0 && xtermRef.current.rows > 0) {
-            void terminal.resize(next.sessionId, xtermRef.current.cols, xtermRef.current.rows).catch(() => undefined);
-          }
+          syncSize();
         } catch {}
       }
       xtermRef.current?.focus();
     } catch (reason) {
       if (generation !== startGeneration.current || projectIdRef.current !== (projectId === 'default' ? null : projectId)) return;
-      xtermRef.current?.write(`\r\n\x1b[31m${cleanError(reason)}\x1b[0m\r\n`);
+      xtermRef.current?.write(`\r\n\x1b[31m${cleanError(reason)}\x1b[0m\r\n\x1b[90m[Press Enter to try again.]\x1b[0m\r\n`);
+      statusRef.current = 'error';
       setStatus('error');
     }
   }
@@ -290,7 +321,7 @@ export function ProjectTerminal({ project, open: openProp, onOpenChange }: Props
       />}
       <button type="button" className="project-terminal-bar" aria-expanded={open} aria-label={open ? 'Hide terminal' : 'Show terminal'} onClick={() => setOpen((current) => !current)}>
         <span className="project-terminal-title">{project?.name ? `Terminal — ${project.name}` : 'Terminal'}</span>
-        <span className="project-terminal-shortcut">⌘J</span>
+        <span className="project-terminal-shortcut">{terminalToggleLabel(isMac)}</span>
       </button>
 
       <div className="project-terminal-body" onClick={() => xtermRef.current?.focus()}>
