@@ -65,6 +65,8 @@ export type Attachment = {
   path?: string;
   dataUrl?: string;
   hasData?: boolean;
+  text?: string;
+  hasText?: boolean;
 };
 
 export type QueuedTurn = {

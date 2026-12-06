@@ -193,6 +193,17 @@
   transition: none;
 }
 
+.composer-attachment-status {
+  margin: 0 12px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.composer-attachment-status.error {
+  color: var(--danger);
+}
+
 .composer-connection-status {
   display: inline-flex;
   align-items: center;

@@ -225,6 +225,7 @@ function normalizeAttachments(value) {
       mime: optionalText(source.mime ?? source.type),
       path: optionalText(source.path),
       size: Number.isFinite(Number(source.size)) ? Math.max(0, Math.trunc(Number(source.size))) : null,
+      ...(typeof source.text === 'string' ? { textDigest: createHash('sha256').update(source.text).digest('hex') } : {}),
     };
   });
 }

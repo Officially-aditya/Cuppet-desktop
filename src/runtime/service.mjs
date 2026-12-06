@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { ConversationDatabase } from './database.mjs';
-import { projectSessionPayload } from './session-payload.mjs';
+import { projectMessagePayload, projectSessionPayload } from './session-payload.mjs';
+import { withAttachmentText } from './attachment-content.mjs';
 import { createChatProvider } from './provider-factory.mjs';
 import { ProjectManager } from './projects.mjs';
 import { TstBridge } from './tst-client.mjs';
@@ -11,7 +12,7 @@ import { ContextCompiler, renderPrepared } from './context-compiler.mjs';
 import { BackgroundEnricher } from './background-enricher.mjs';
 import { ActiveEnrichment } from './active-enrichment.mjs';
 import { repositoryEnrichmentSnapshot } from './repository-enrichment.mjs';
-import { Pe3ProjectRouter } from './pe3/router.mjs';
+import { normalizeAttachments, Pe3ProjectRouter } from './pe3/router.mjs';
 import { PermissionBroker } from './permissions.mjs';
 import { QuestionBroker } from './questions.mjs';
 import { MutationJournal } from './mutation-journal.mjs';
@@ -422,6 +423,7 @@ export class RuntimeService {
     const originalUser = paused ? this.#db.getLatestChatMessage(sourceSessionId, 'user') : null;
     const text = paused ? originalUser?.content : typeof params.text === 'string' ? params.text.trim() : '';
     if (!text) throw new Error('message text is required');
+    const turnAttachments = paused ? [] : normalizeAttachments(params.attachments, { includeText: true });
     if (!paused) {
       const slash = parseSlashCommand(text);
       if (slash.kind === 'command') throw new Error(`Slash command /${slash.name} must be executed through the command registry`);
@@ -450,7 +452,7 @@ export class RuntimeService {
     if (!paused && existing.projectId && process.env.CUPPET_PE3 !== '0') {
       try {
         router = await this.#pe3For(existing.projectId, project);
-        route = await router.prepare({ sourceSessionId, prompt: text, attachments: params.attachments });
+        route = await router.prepare({ sourceSessionId, prompt: text, attachments: turnAttachments });
         route = router.accept(route.token, { targetAvailable: (targetSessionId) => !this.#isSessionActive(targetSessionId)
           && (targetSessionId === sourceSessionId || !this.#db.hasPendingRateLimit(targetSessionId)) });
       } catch (error) {
@@ -461,7 +463,6 @@ export class RuntimeService {
     }
 
     let delivery;
-    const turnAttachments = Array.isArray(params.attachments) ? params.attachments : [];
     if (paused) {
       delivery = this.#db.transaction(() => {
         if (this.#isSessionActive(sourceSessionId)) throw new Error('this session is already generating');
@@ -471,7 +472,7 @@ export class RuntimeService {
       });
     } else if (router && route.state === 'accepted') {
       try {
-        const committed = await router.commit(route.token, (tx) => this.#db.transaction(() => this.#writeRoutedTurn({ tx, ids, text, projectId: existing.projectId, attachments: route.attachments?.length ? route.attachments : turnAttachments })));
+        const committed = await router.commit(route.token, (tx) => this.#db.transaction(() => this.#writeRoutedTurn({ tx, ids, text, projectId: existing.projectId, attachments: turnAttachments })));
         route = committed.route;
         delivery = committed.result;
       } catch (error) {
@@ -488,7 +489,7 @@ export class RuntimeService {
     if (delivery.sourceSession) this.#emit({ type: 'session.updated', session: delivery.sourceSession });
     if (delivery.targetSession) this.#emit({ type: 'session.updated', session: delivery.targetSession });
     if (route.action !== 'continue') this.#emit({ type: 'pe3.routed', ...route });
-    if (!paused) this.#emit({ type: 'message.created', message: delivery.user });
+    if (!paused) this.#emit({ type: 'message.created', message: projectMessagePayload(delivery.user) });
     this.#emit({ type: 'message.created', message: delivery.assistant });
 
     if (delivery.provisionalTitle) {
@@ -607,9 +608,9 @@ export class RuntimeService {
     if (!sessionId) throw new Error('sessionId is required');
     if (!text) throw new Error('steer text is required');
     this.requireSession(sessionId);
+    const attachments = normalizeAttachments(params.attachments, { includeText: true });
     const live = this.#liveExecutions.get(sessionId);
     if (live && !live.controller.signal.aborted) {
-      const attachments = Array.isArray(params.attachments) ? params.attachments : [];
       const item = { text, attachments, queuedAt: Date.now() };
       const nativeSteer = this.#tools.steer?.(sessionId, item);
       if (nativeSteer && await nativeSteer) {
@@ -625,7 +626,7 @@ export class RuntimeService {
           sessionId,
           text,
           provider: params.provider ?? {},
-          attachments: Array.isArray(params.attachments) ? params.attachments : [],
+          attachments,
         });
         return { ...result, steered: true };
       }
@@ -670,7 +671,8 @@ export class RuntimeService {
             const imageAttachments = Array.isArray(message.attachments)
               ? message.attachments.filter((a) => typeof a.dataUrl === 'string' && a.dataUrl && (!a.mime || a.mime.startsWith('image/')))
               : [];
-            return imageAttachments.length ? { ...message, imageAttachments } : { ...message };
+            const content = message.role === 'user' ? withAttachmentText(message.content, message.attachments) : message.content;
+            return { ...message, content, ...(imageAttachments.length ? { imageAttachments } : {}) };
           });
         const providerID = String(provider?.providerID || provider?.primary?.providerID || '').trim().toLowerCase();
         const providerOwnsAgentInstructions = providerID === 'claude-code' || providerID === 'antigravity';
@@ -887,7 +889,7 @@ export class RuntimeService {
       users.push(user);
       execution.activeUserId = user.id;
       execution.userText = [execution.userText, item.text].filter(Boolean).join('\n\n');
-      this.#emit({ type: 'message.created', message: user });
+      this.#emit({ type: 'message.created', message: projectMessagePayload(user) });
     }
     // This is another transcript segment of the existing run. Inserting a new
     // streaming row would trigger a second durable run that never finishes.
@@ -1044,7 +1046,7 @@ function routingMarker(tx) { return `[PE3 routing marker] action=${tx.action} ta
 function injectPe3Context(messages, refreshPaths, attachments) {
   const blocks = [];
   if (refreshPaths.length) blocks.push(`<CUPPET_PE3_REFRESH ephemeral="true">\nThe workspace changed while this task was dormant. Refresh these paths from current workspace truth before relying on old file-specific assumptions: ${refreshPaths.slice(0, 12).join(', ')}\n</CUPPET_PE3_REFRESH>`);
-  if (attachments.length) blocks.push(`<CUPPET_PE3_ATTACHMENTS ephemeral="true">\nAttachment metadata routed with this turn (metadata only; do not invent unread contents):\n${attachments.slice(0, 16).map((item) => `- ${[item.name, item.path, item.mime, Number.isFinite(item.size) ? `${item.size} bytes` : ''].filter(Boolean).join(' · ')}`).join('\n')}\n</CUPPET_PE3_ATTACHMENTS>`);
+  if (attachments.length) blocks.push(`<CUPPET_PE3_ATTACHMENTS ephemeral="true">\nAttachment metadata routed with this turn. Any supplied file contents are in the user message:\n${attachments.slice(0, 16).map((item) => `- ${[item.name, item.path, item.mime, Number.isFinite(item.size) ? `${item.size} bytes` : ''].filter(Boolean).join(' · ')}`).join('\n')}\n</CUPPET_PE3_ATTACHMENTS>`);
   if (!blocks.length) return messages.map((message) => ({ ...message }));
   const output = messages.map((message) => ({ ...message })); let index = output.length - 1; while (index >= 0 && output[index].role !== 'user') index--;
   output.splice(Math.max(0, index), 0, { role: 'system', content: blocks.join('\n\n') }); return output;

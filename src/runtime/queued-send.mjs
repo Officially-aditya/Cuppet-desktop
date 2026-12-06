@@ -6,8 +6,8 @@ export function queueSafeSendParams(params = {}) {
   const source = record(params);
   return {
     ...sanitizeValue(source),
-    // Image payloads have their own validation and must not use the generic text limit.
-    ...(Array.isArray(source.attachments) ? { attachments: normalizeAttachments(source.attachments) } : {}),
+    // Attachments have their own validation and must not use the generic field limits.
+    ...(Array.isArray(source.attachments) ? { attachments: normalizeAttachments(source.attachments, { includeText: true }) } : {}),
     provider: sanitizeProvider(source.provider),
   };
 }

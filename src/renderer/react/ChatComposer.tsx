@@ -10,8 +10,14 @@ import { QuestionInline } from './QuestionModal';
 import { PermissionModal } from './PermissionModal';
 import { useChatPalette, removeBrowserControlMention } from './use-chat-palette';
 import { GENERAL_SETTINGS_EVENT, readPermissionMode, readSendBehavior } from './behavior-preferences';
+import { assertAttachmentTexts } from '../../shared/attachment-text.mjs';
+import { readComposerAttachment } from './file-attachment';
 
 const BROWSERCONTROL_MENTION = '@browserControl';
+const MAX_COMPOSER_ATTACHMENTS = 16;
+type ComposerDraft = { text: string; attachments: Attachment[]; attachmentError?: string };
+type AttachmentSource = { sessionId: string; messageId: string; index: number };
+
 export type ChatComposerHandle = { ingestFiles: (files: File[]) => Promise<void> };
 type Props = ChatPaneProps & {
   ref?: Ref<ChatComposerHandle>;
@@ -25,9 +31,12 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
   session, draft, loading, mode, activeMode, running, commands, queuedTurns = [], onCancelQueued, onSteerQueued,
   onSend, onStop, onModeChange, question, onAnswerQuestion, permission, onResolvePermission }: Props) {
   const composerKey = session?.id ? `session:${session.id}` : `draft:${draft?.projectId ?? 'general'}`;
-  const [composerDrafts, setComposerDrafts] = useState<Record<string, { text: string; attachments: Attachment[] }>>({});
-  const value = composerDrafts[composerKey]?.text ?? '';
-  const attachments = composerDrafts[composerKey]?.attachments ?? [];
+  const [composerDrafts, setComposerDrafts] = useState<Record<string, ComposerDraft>>({});
+  const currentDraft = composerDrafts[composerKey];
+  const value = currentDraft?.text ?? '';
+  const attachments = currentDraft?.attachments ?? [];
+  const [attachmentReads, setAttachmentReads] = useState<Record<string, number>>({});
+  const readingAttachments = Boolean(attachmentReads[composerKey]);
   const setValue = (next: string | ((current: string) => string)) => {
     setComposerDrafts((current) => {
       const composer = current[composerKey] ?? { text: '', attachments: [] };
@@ -47,6 +56,7 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
   const localPaneRef = useRef<HTMLElement | null>(null);
   const paneRef = externalPaneRef ?? localPaneRef;
   const historyRef = useRef<{ messageId: string; draft: { text: string; attachments: Attachment[] } } | null>(null);
+  const attachmentSources = useRef(new WeakMap<Attachment, AttachmentSource>());
   const [selectionMenu, setSelectionMenu] = useState<{ text: string; x: number; y: number } | null>(null);
   const composerRef = useRef({ key: composerKey, value, attachments });
   composerRef.current = { key: composerKey, value, attachments };
@@ -176,14 +186,19 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
   const submit = async (commandText?: string) => {
     const raw = (commandText ?? value).trim();
     const latest = composerRef.current;
-    if (loading || switchingPlatform || (!raw && !attachments.length) || latest.key !== composerKey || latest.value !== value || latest.attachments !== attachments) return;
+    if (loading || switchingPlatform || readingAttachments || (!raw && !attachments.length) || latest.key !== composerKey || latest.value !== value || latest.attachments !== attachments) return;
     onSubmitStart?.();
     const cleared = clearComposer();
     let restore = true;
     // The runtime owns queueing so queued work survives renderer reloads and there is
     // only one authority for ordering, capacity, dispatch, and failure semantics.
     try {
-      const result = await onSend(raw, deliveryMode, attachments);
+      const hydrated = attachments.some((attachment) => attachment.hasText || attachment.hasData)
+        ? await Promise.all(attachments.map((attachment) =>
+          hydrateRecalledAttachment(attachment, attachmentSources.current.get(attachment))))
+        : attachments;
+      assertAttachmentTexts(hydrated);
+      const result = await onSend(raw, deliveryMode, hydrated);
       restore = !result.clear;
       if (result.commandResult && (composerRef.current.key === composerKey ||
           (composerKey.startsWith('draft:') && composerRef.current.key === `session:${result.commandResult.sessionId}`))) {
@@ -208,58 +223,45 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
     }
   };
 
-function imageMimeFromName(name: string): string | null {
-  const ext = name.split('.').pop()?.toLowerCase();
-  switch (ext) {
-    case 'png': return 'image/png';
-    case 'jpg':
-    case 'jpeg':
-    case 'jfif': return 'image/jpeg';
-    case 'webp': return 'image/webp';
-    case 'gif': return 'image/gif';
-    case 'svg': return 'image/svg+xml';
-    default: return null;
-  }
-}
-
   const ingestFiles = async (files: File[]) => {
     if (!files.length) return;
-    const loaded = await Promise.all(
-      files.map(async (file) => {
-        const inferredMime = file.type || imageMimeFromName(file.name) || undefined;
-        const attachment: Attachment = {
-          name: file.name,
-          ...(inferredMime ? { mime: inferredMime } : {}),
-          size: file.size,
-        };
-        const isImage = (inferredMime && inferredMime.startsWith('image/')) || file.type.startsWith('image/');
-        if (isImage) {
-          try {
-            const blobToRead = inferredMime && inferredMime !== file.type ? new Blob([file], { type: inferredMime }) : file;
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result ?? ''));
-              reader.onerror = () => reject(reader.error);
-              reader.readAsDataURL(blobToRead);
-            });
-            if (dataUrl) attachment.dataUrl = dataUrl;
-          } catch {
-            // Keep metadata on read error
-          }
+    setAttachmentReads((current) => ({ ...current, [composerKey]: (current[composerKey] ?? 0) + 1 }));
+    setComposerDrafts((current) => {
+      const composer = current[composerKey] ?? { text: '', attachments: [] };
+      return { ...current, [composerKey]: { ...composer, attachmentError: undefined } };
+    });
+    const loaded = await readSelectedFiles(files);
+    setComposerDrafts((current) => {
+      const composer = current[composerKey];
+      const next = [...composer.attachments];
+      const errors = [...loaded.errors];
+      for (const attachment of loaded.attachments) {
+        if (next.some((item) => attachmentKey(item) === attachmentKey(attachment) && item.text === attachment.text && item.dataUrl === attachment.dataUrl)) continue;
+        if (next.length >= MAX_COMPOSER_ATTACHMENTS) {
+          errors.push('A message can include up to 16 attachments.');
+          break;
         }
-        return attachment;
-      })
-    );
-    setAttachments((current) => {
-      const next = [...current];
-      const seen = new Set(next.map(attachmentKey));
-      for (const attachment of loaded) {
-        if (next.length >= 16) break;
-        const key = attachmentKey(attachment);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        next.push(attachment);
+        try {
+          assertAttachmentTexts([...next, attachment]);
+          next.push(attachment);
+        } catch (error) {
+          errors.push(`${attachment.name} — ${attachmentErrorMessage(error)}`);
+        }
       }
+      const attachmentError = errors.length > 1 ? `${errors[0]} (${errors.length - 1} more attachment errors.)` : errors[0];
+      return {
+        ...current,
+        [composerKey]: {
+          ...composer,
+          attachments: next,
+          attachmentError: attachmentError ?? composer.attachmentError,
+        },
+      };
+    });
+    setAttachmentReads((current) => {
+      const next = { ...current };
+      if (next[composerKey] > 1) next[composerKey] -= 1;
+      else delete next[composerKey];
       return next;
     });
   };
@@ -283,17 +285,13 @@ function imageMimeFromName(name: string): string | null {
         }
       }
     }
-    if (imageFiles.length === 0 && event.clipboardData?.files?.length) {
-      for (const file of Array.from(event.clipboardData.files)) {
-        const mime = file.type || imageMimeFromName(file.name);
-        if (mime && mime.startsWith('image/')) {
-          imageFiles.push(file);
-        }
-      }
-    }
-    if (imageFiles.length > 0) {
+    const clipboardFiles = Array.from(event.clipboardData?.files ?? []);
+    const files = imageFiles.length
+      ? [...imageFiles, ...clipboardFiles.filter((file) => !file.type.startsWith('image/'))]
+      : clipboardFiles;
+    if (files.length > 0) {
       event.preventDefault();
-      void ingestFiles(imageFiles);
+      void ingestFiles(files);
     }
   };
 
@@ -357,8 +355,13 @@ function imageMimeFromName(name: string): string | null {
             messageId: message.id,
             draft: cursor?.draft ?? { text: value, attachments },
           };
+          const recalled = message.attachments ?? [];
+          const sessionId = session?.id;
+          if (sessionId) recalled.forEach((attachment, index) => {
+            attachmentSources.current.set(attachment, { sessionId, messageId: message.id, index });
+          });
           setValue(message.content ?? '');
-          setAttachments(message.attachments ?? []);
+          setAttachments(recalled);
         }
         requestAnimationFrame(() => {
           node.setSelectionRange(node.value.length, node.value.length);
@@ -423,8 +426,10 @@ function imageMimeFromName(name: string): string | null {
           </div>
         )}
         {paletteView}
+        {readingAttachments && <p className="composer-attachment-status" role="status">Reading attachments…</p>}
+        {currentDraft?.attachmentError && <p className="composer-attachment-status error" role="alert">{currentDraft.attachmentError}</p>}
         <form className="composer react-composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-          <input ref={fileInput} className="composer-file-input" type="file" multiple accept="image/*,.pdf,.txt,.md,.json,.js,.ts,.tsx,.jsx" tabIndex={-1} aria-hidden="true" onChange={addFiles} />
+          <input ref={fileInput} className="composer-file-input" type="file" multiple tabIndex={-1} aria-hidden="true" onChange={addFiles} />
           <textarea
             ref={textarea}
             rows={1}
@@ -489,7 +494,7 @@ function imageMimeFromName(name: string): string | null {
                 </svg>
               </button>
             ) : (
-              <button type="submit" className="send-button" aria-label="Send" title="Send" disabled={loading || switchingPlatform || (!value.trim() && !attachments.length)}>
+              <button type="submit" className="send-button" aria-label="Send" title="Send" disabled={loading || switchingPlatform || readingAttachments || (!value.trim() && !attachments.length)}>
                 <svg className="send-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                   <path d="M10 15V5M6.5 8.5 10 5l3.5 3.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
@@ -500,6 +505,35 @@ function imageMimeFromName(name: string): string | null {
       </footer>
     </>
   );
+}
+
+async function readSelectedFiles(files: File[]) {
+  const attachments: Attachment[] = [];
+  const errors: string[] = [];
+  for (const file of files.slice(0, MAX_COMPOSER_ATTACHMENTS)) {
+    try {
+      attachments.push(await readComposerAttachment(file));
+    } catch (error) {
+      errors.push(`${file.name} — ${attachmentErrorMessage(error)}`);
+    }
+  }
+  if (files.length > MAX_COMPOSER_ATTACHMENTS) errors.push('A message can include up to 16 attachments.');
+  return { attachments, errors };
+}
+
+async function hydrateRecalledAttachment(attachment: Attachment, source: AttachmentSource | undefined): Promise<Attachment> {
+  const needsText = attachment.hasText && attachment.text === undefined;
+  const needsImage = attachment.hasData && !attachment.dataUrl;
+  if (!needsText && !needsImage) return attachment;
+  const saved = source && await window.cuppet.sessions.attachment(source.sessionId, source.messageId, source.index);
+  if (!saved || (needsText && typeof saved.text !== 'string') || (needsImage && !saved.dataUrl)) {
+    throw new Error(`The contents of "${attachment.name}" are unavailable. Attach the file again to send it.`);
+  }
+  return saved;
+}
+
+function attachmentErrorMessage(error: unknown) {
+  return error instanceof Error ? error.message : 'The file could not be read.';
 }
 
 function attachmentKey(value: Attachment) {

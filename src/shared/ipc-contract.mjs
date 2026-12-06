@@ -156,7 +156,7 @@ function valid(kind, value) {
     case 'answers': return Array.isArray(value) && value.length <= 8 && value.every((group) => Array.isArray(group) && group.length <= 12 && group.every((item) => typeof item === 'string' && item.length <= 512));
     case 'attachments': return Array.isArray(value) && value.length <= 16 && value.every((item) => valid('object', item)
       && typeof item.name === 'string' && item.name.length <= 240
-      && ['mime', 'path', 'dataUrl'].every((key) => item[key] === undefined || typeof item[key] === 'string')
+      && ['mime', 'path', 'dataUrl', 'text'].every((key) => item[key] === undefined || typeof item[key] === 'string')
       && (item.size === undefined || (Number.isFinite(item.size) && item.size >= 0)));
     case 'command': return valid('text', value) || (valid('object', value) && valid('id', value.id) && (value.input === undefined || valid('object', value.input)));
     default: return false;

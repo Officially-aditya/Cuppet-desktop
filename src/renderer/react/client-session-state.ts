@@ -64,6 +64,7 @@ function reconcilePendingMessages(session: Session) {
       item.attachments.length === (message.attachments?.length ?? 0) &&
       item.attachments.every((attachment, index) => attachment.name === message.attachments?.[index]?.name &&
         (attachment.dataUrl === message.attachments?.[index]?.dataUrl || (Boolean(attachment.dataUrl) && message.attachments?.[index]?.hasData))
+        && (attachment.text === message.attachments?.[index]?.text || (typeof attachment.text === 'string' && message.attachments?.[index]?.hasText))
         && attachment.path === message.attachments?.[index]?.path));
     if (pending) {
       confirmedPendingMessages.add(message.id);
@@ -332,7 +333,8 @@ function sameAttachments(a: Attachment[] | undefined, b: Attachment[] | undefine
   return (a ?? []).every((item, index) => {
     const other = (b ?? [])[index];
     return item.name === other.name && item.path === other.path && item.mime === other.mime
-      && item.size === other.size && item.hasData === other.hasData && item.dataUrl?.length === other.dataUrl?.length;
+      && item.size === other.size && item.hasData === other.hasData && item.dataUrl?.length === other.dataUrl?.length
+      && item.hasText === other.hasText && item.text?.length === other.text?.length;
   });
 }
 

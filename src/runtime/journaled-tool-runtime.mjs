@@ -1,6 +1,7 @@
 import { ToolRuntime, workspacePathArgument } from './tool-runtime.mjs';
 import { redactCredentials } from './credential-sanitization.mjs';
 import { inspectProviderRateLimit } from './provider-rate-limit.mjs';
+import { withAttachmentText } from './attachment-content.mjs';
 import { ProviderRuntimeManager } from './providers/runtime-manager.mjs';
 import { ExecutionKernel } from './execution/execution-kernel.mjs';
 import { executionCapabilities } from './execution/execution-capabilities.mjs';
@@ -320,7 +321,7 @@ class ToolMutationCapture {
     this.#steerCurrent = (item) => {
       if (options?.signal?.aborted || !this.#adapter.canSteer?.()) return false;
       const pending = nativeSteering.then(async () => {
-        await this.#adapter.steer(item);
+        await this.#adapter.steer({ ...item, text: withAttachmentText(item.text, item.attachments) });
         flushReasoning();
         await this.#applySteering([item]);
         return true;
@@ -358,7 +359,7 @@ class ToolMutationCapture {
           if (!steering.length) return result;
           flushReasoning();
           await this.#applySteering(steering);
-          const note = steeringNote(steering);
+          const note = steeringNote(steering, { includeAttachmentText: true });
           const images = steering.flatMap((item) => (item.attachments ?? []).flatMap((attachment) =>
             typeof attachment?.dataUrl === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(attachment.dataUrl)
               ? [{ type: 'inputImage', imageUrl: attachment.dataUrl }]
@@ -544,11 +545,12 @@ function latestAssistantMessageID(db, sessionId) {
   } catch { return ''; }
 }
 
-function steeringNote(items) {
+function steeringNote(items, { includeAttachmentText = false } = {}) {
   const body = items.map((item) => {
     const attachments = Array.isArray(item?.attachments) ? item.attachments : [];
     const names = attachments.map((attachment) => [attachment?.name, attachment?.mime, Number.isFinite(attachment?.size) ? `${attachment.size} bytes` : ''].filter(Boolean).join(' · ')).filter(Boolean);
-    return `${String(item?.text ?? '').trim()}${names.length ? `\nAttachments: ${names.join(', ')}` : ''}`;
+    const text = `${String(item?.text ?? '').trim()}${names.length ? `\nAttachments: ${names.join(', ')}` : ''}`;
+    return includeAttachmentText ? withAttachmentText(text, attachments) : text;
   }).filter(Boolean).join('\n\n');
   return `<CUPPET_USER_STEERING>\nThe user added this guidance while the current turn was running. Apply it now as a real user instruction. Do not restart completed work or repeat tool calls that already succeeded.\n\n${body}\n</CUPPET_USER_STEERING>`;
 }
@@ -558,7 +560,7 @@ function userConversationMessage(user) {
   const imageAttachments = attachments.filter((attachment) => typeof attachment?.dataUrl === 'string' && attachment.dataUrl && (!attachment.mime || attachment.mime.startsWith('image/')));
   return {
     role: 'user',
-    content: String(user?.content ?? ''),
+    content: withAttachmentText(String(user?.content ?? ''), attachments),
     ...(imageAttachments.length ? { imageAttachments } : {}),
     ...(attachments.length ? { attachments } : {}),
   };

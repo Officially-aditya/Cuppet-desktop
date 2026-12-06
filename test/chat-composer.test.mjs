@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import * as attachmentText from '../src/shared/attachment-text.mjs';
 
 const source = await readFile(new URL('../src/renderer/react/ChatComposer.tsx', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, {
@@ -12,6 +13,11 @@ const compiled = ts.transpileModule(source, {
 const paletteSource = await readFile(new URL('../src/renderer/react/use-chat-palette.tsx', import.meta.url), 'utf8');
 const paletteCompiled = ts.transpileModule(paletteSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+
+const attachmentSource = await readFile(new URL('../src/renderer/react/file-attachment.ts', import.meta.url), 'utf8');
+const attachmentCompiled = ts.transpileModule(attachmentSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
 }).outputText;
 
 function fixture(messages = [], initiallyOnline = true) {
@@ -33,13 +39,15 @@ function fixture(messages = [], initiallyOnline = true) {
     useEffect: (effect) => effects.push(effect),
   };
   const jsx = (type, props) => ({ type, props });
-  const exports = {}, paletteExports = {};
+  const exports = {}, paletteExports = {}, attachmentExports = {};
   const context = {
     navigator,
     require(name) {
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name === './use-chat-palette') return paletteExports;
+      if (name === './file-attachment') return attachmentExports;
+      if (name === '../../shared/attachment-text.mjs') return attachmentText;
       if (name === './client-transcript') return { useClientTranscript: () => ({}) };
       if (name === './chat-transcript') return { orderedTranscriptItems: (items) => items };
       if (name === './behavior-preferences') return { readSendBehavior: () => 'queue' };
@@ -60,10 +68,14 @@ function fixture(messages = [], initiallyOnline = true) {
     },
     requestAnimationFrame: (frame) => { frames.push(frame); return frames.length; },
     cancelAnimationFrame: () => {},
+    TextDecoder,
+    Blob,
+    Error,
     FileReader: class {
       readAsDataURL() { readers.push(this); }
     },
   };
+  vm.runInNewContext(attachmentCompiled, { ...context, exports: attachmentExports });
   vm.runInNewContext(paletteCompiled, { ...context, exports: paletteExports });
   vm.runInNewContext(compiled, { ...context, exports });
   function nodes(node = tree) {
@@ -253,7 +265,7 @@ const sent = [
 test('Up and Down recall only sent messages and restore the unsent draft and attachments', async () => {
   const chat = fixture(sent);
   chat.type('draft');
-  chat.attach([{ name: 'draft.txt', type: 'text/plain', size: 4 }]);
+  chat.attach([new File(['draft notes'], 'draft.txt', { type: 'text/plain' })]);
   await chat.settle();
   assert.equal(chat.key('ArrowUp'), true);
   assert.equal(chat.value(), 'second message');
@@ -286,7 +298,7 @@ test('history recall leaves multiline cursor movement, selected text, and compos
 test('chat drafts and attachments stay isolated and sending clears only the sent chat', async () => {
   const chat = fixture();
   chat.type('first draft');
-  chat.attach([{ name: 'first.txt', type: 'text/plain', size: 1 }]);
+  chat.attach([new File(['first notes'], 'first.txt', { type: 'text/plain' })]);
   await chat.settle();
   chat.resetSession('other');
   assert.equal(chat.value(), '');
@@ -295,7 +307,7 @@ test('chat drafts and attachments stay isolated and sending clears only the sent
   assert.equal(chat.sends.length, 0);
 
   chat.type('second draft');
-  chat.attach([{ name: 'second.txt', type: 'text/plain', size: 2 }]);
+  chat.attach([new File(['second notes'], 'second.txt', { type: 'text/plain' })]);
   await chat.settle();
   chat.resetSession('chat');
   assert.equal(chat.value(), 'first draft');
@@ -305,6 +317,7 @@ test('chat drafts and attachments stay isolated and sending clears only the sent
   assert.equal(chat.sends[0].sessionId, 'chat');
   assert.equal(chat.sends[0].text, 'first draft');
   assert.equal(chat.sends[0].attachments[0].name, 'first.txt');
+  assert.equal(chat.sends[0].attachments[0].text, 'first notes');
   assert.equal(chat.value(), '');
   assert.deepEqual(chat.attachmentNames(), []);
 
@@ -316,6 +329,7 @@ test('chat drafts and attachments stay isolated and sending clears only the sent
   assert.equal(chat.sends[1].sessionId, 'other');
   assert.equal(chat.sends[1].text, 'second draft');
   assert.equal(chat.sends[1].attachments[0].name, 'second.txt');
+  assert.equal(chat.sends[1].attachments[0].text, 'second notes');
 });
 
 test('new project and general drafts stay separate from existing chats and preserve mode changes', () => {
@@ -351,7 +365,7 @@ test('a send completing after a chat switch clears its original draft without ch
   chat.key('Enter');
   chat.resetSession('other');
   chat.type('second draft');
-  chat.attach([{ name: 'second.txt', type: 'text/plain', size: 2 }]);
+  chat.attach([new File(['second notes'], 'second.txt', { type: 'text/plain' })]);
   await chat.settle();
   finishSend({ clear: true, commandResult: { id: 'old-command', title: 'Old command' } });
   await chat.settle();
@@ -382,7 +396,7 @@ for (const [trigger, newChat] of [['Enter', false], ['form', false], ['Enter', t
     let finishSend;
     chat.props.onSend = () => new Promise(resolve => { finishSend = resolve; });
     chat.type('first prompt');
-    chat.attach([{ name: 'notes.txt', type: 'text/plain', size: 4 }]);
+    chat.attach([new File(['note'], 'notes.txt', { type: 'text/plain' })]);
     await chat.settle();
     if (trigger === 'Enter') chat.key('Enter');
     else {
@@ -405,7 +419,7 @@ test('a failed send restores its original text and attachments for retry', async
   let finishSend;
   chat.props.onSend = () => new Promise(resolve => { finishSend = resolve; });
   chat.type('  keep this prompt  ');
-  chat.attach([{ name: 'notes.txt', type: 'text/plain', size: 4 }]);
+  chat.attach([new File(['note'], 'notes.txt', { type: 'text/plain' })]);
   await chat.settle();
   chat.key('Enter');
   assert.equal(chat.value(), '');
@@ -462,6 +476,25 @@ test('an older failed send cannot restore over a newer submitted prompt', async 
   pending[0]({ clear: false });
   await chat.settle();
   assert.equal(chat.value(), '');
+});
+
+test('the composer waits for an in-progress text read and sends the decoded file', async () => {
+  const chat = fixture();
+  const pending = Promise.withResolvers();
+  const body = '# Keep the entire attachment\n';
+  const bytes = new TextEncoder().encode(body);
+  chat.type('Review');
+  chat.attach([{ name: 'plan.md', type: 'text/markdown', size: bytes.byteLength, arrayBuffer: () => pending.promise }]);
+  chat.render();
+  chat.key('Enter');
+  assert.equal(chat.sends.length, 0);
+  assert.equal(chat.value(), 'Review');
+  pending.resolve(bytes.buffer);
+  await chat.settle();
+
+  chat.key('Enter');
+  assert.equal(chat.sends.length, 1);
+  assert.equal(chat.sends[0].attachments[0].text, body);
 });
 
 test('image reads that finish after switching chats attach only to their original draft', async () => {

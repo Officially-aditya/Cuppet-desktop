@@ -76,6 +76,7 @@
     "electron": "44.9.3",
     "electron-builder": "26.15.3",
     "highlight.js": "11.11.1",
+    "pdfjs-dist": "6.5.438",
     "qrcode": "1.5.4",
     "react": "19.1.1",
     "react-dom": "19.1.1",

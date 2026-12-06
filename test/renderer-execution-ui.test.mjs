@@ -14,7 +14,8 @@ const [app, chat, clientSessionState, clientTranscript, transcript, runtimeMain]
 test('React composer selects queue or steer intent while durable queue ownership stays in runtime', () => {
   assert.match(chat, /export type DeliveryMode = 'queue' \| 'steer'/);
   assert.match(chat, /readSendBehavior\(\)/);
-  assert.match(chat, /onSend\(raw, deliveryMode, attachments\)/);
+  assert.match(chat, /hydrateRecalledAttachment\(attachment, attachmentSources\.current\.get\(attachment\)\)/);
+  assert.match(chat, /onSend\(raw, deliveryMode, hydrated\)/);
   assert.doesNotMatch(chat, /queuedBySession|queueDispatching|deliveryMode === 'queue'/);
 
   assert.match(app, /deliveryMode === 'steer'/);
