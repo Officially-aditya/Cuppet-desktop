@@ -8,7 +8,11 @@ import { TstBridge, TST_PROTOCOL_VERSION } from './tst-client.mjs';
 import { checkTstSignal, tstOptions, waitForTst, withTstRequest } from './tst-request.mjs';
 import { WorkspaceTstHandle, WORKSPACE_TST_CAPABILITIES } from './workspace-tst-handle.mjs';
 
-const STARTUP_TIMEOUT_MS = 10_000;
+// Stores written by daemons before 5b109c6 can hold hundreds of MB of WAL. The
+// first start replays and compacts them (measured: ~33 s for 1.17 GB); a 10 s
+// limit killed the daemon mid-replay, so compaction never ran. Later starts
+// take ~1-3 s.
+const STARTUP_TIMEOUT_MS = 60_000;
 const SHUTDOWN_TIMEOUT_MS = 1_500;
 const EXIT_TIMEOUT_MS = 3_000;
 const DEFAULT_IDLE_MS = 5 * 60_000;
@@ -381,7 +385,7 @@ export class TstSupervisor {
       if (this.#spawnError) { await this.#stop(true); throw this.#spawnError; }
       if (child.exitCode !== null) throw new Error(`TST daemon exited during startup (${child.exitCode})${this.#stderr.trim() ? `: ${this.#stderr.trim().slice(-1000)}` : ''}`);
       try {
-        // Bounded probe: without a timeout a wedged daemon made this loop (and its 10s deadline) wait forever.
+        // Bounded probe: without a timeout a wedged daemon made this loop (and its startup deadline) wait forever.
         await bridge.call('status', {}, { timeoutMs: Math.max(250, Math.min(2_000, deadline - Date.now())), signal });
         this.#lastError = undefined;
         this.#scheduleIdle();

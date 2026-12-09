@@ -55,7 +55,7 @@ jobs:
         if: runner.os == 'macOS'
         with:
           repository: Officially-aditya/Cuppet-code
-          ref: 06ce39c19fc34679078407c95b3a946faca7929c
+          ref: 5b109c652431aaafec103f62d11c5904ca53317c
           path: .release/cuppet-code
           persist-credentials: false
 
@@ -78,7 +78,7 @@ jobs:
       - name: Build standalone TST artifact
         if: runner.os == 'macOS'
         working-directory: .release/cuppet-code
-        run: GITHUB_SHA=06ce39c19fc34679078407c95b3a946faca7929c node scripts/package-tst-runtime.mjs --source=target/release/tst-daemon --output="${{ github.workspace }}/.release/tst-runtime"
+        run: GITHUB_SHA=5b109c652431aaafec103f62d11c5904ca53317c node scripts/package-tst-runtime.mjs --source=target/release/tst-daemon --output="${{ github.workspace }}/.release/tst-runtime"
 
       - name: Stage verified TST resource
         if: runner.os == 'macOS'
