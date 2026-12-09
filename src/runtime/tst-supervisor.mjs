@@ -8,11 +8,7 @@ import { TstBridge, TST_PROTOCOL_VERSION } from './tst-client.mjs';
 import { checkTstSignal, tstOptions, waitForTst, withTstRequest } from './tst-request.mjs';
 import { WorkspaceTstHandle, WORKSPACE_TST_CAPABILITIES } from './workspace-tst-handle.mjs';
 
-// Stores written by daemons before 5b109c6 can hold hundreds of MB of WAL. The
-// first start replays and compacts them (measured: ~33 s for 1.17 GB); a 10 s
-// limit killed the daemon mid-replay, so compaction never ran. Later starts
-// take ~1-3 s.
-const STARTUP_TIMEOUT_MS = 60_000;
+const STARTUP_TIMEOUT_MS = 10_000;
 const SHUTDOWN_TIMEOUT_MS = 1_500;
 const EXIT_TIMEOUT_MS = 3_000;
 const DEFAULT_IDLE_MS = 5 * 60_000;
