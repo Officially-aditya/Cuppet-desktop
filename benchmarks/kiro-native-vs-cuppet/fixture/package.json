@@ -1,0 +1,11 @@
+{
+  "name": "shop-ledger",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Small order/report library used as a disposable agent benchmark fixture.",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "report": "node src/cli.js report data/orders.json"
+  }
+}

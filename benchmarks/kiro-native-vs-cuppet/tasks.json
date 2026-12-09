@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "taskOnlyFiles": {
+    "test/pagination.test.js": [
+      "bugfix-pagination"
+    ]
+  },
+  "tasks": [
+    {
+      "id": "bugfix-pagination",
+      "size": "small",
+      "prompt": "The tests in test/pagination.test.js fail. Find the bug or bugs in the source and fix them. Do not change the tests. Run the test suite to confirm the fix."
+    },
+    {
+      "id": "csv-quoted",
+      "size": "medium",
+      "prompt": "parseCsv in src/csv.js does not follow its own doc comment: quoted fields that contain commas, line breaks or doubled quotes are parsed wrongly. Rewrite it so it follows the doc comment exactly, and add tests for it in test/csv.test.js. Run the test suite when you are done."
+    },
+    {
+      "id": "duration",
+      "size": "medium",
+      "prompt": "Implement parseDuration in src/duration.js so that it follows its doc comment exactly, including every error case it lists. Add tests in test/duration.test.js and run the test suite."
+    },
+    {
+      "id": "currency",
+      "size": "large",
+      "prompt": "Add multi-currency support to this project. formatMoney(cents, currency = 'USD') must support USD ($), EUR (€) and GBP (£) with two decimals and thousands grouping, and JPY (¥) with no decimals, where the amount shown is Math.round(cents / 100) with thousands grouping (for example formatMoney(123456, 'JPY') returns '¥1,235'). Negative amounts put the minus sign before the symbol ('-€1.00'). An unknown currency code throws a RangeError. buildReport(orders, { taxRate, currency }) must format every line and the total in that currency, defaulting to USD. The CLI report command must accept --currency <code>, combinable with --tax in any order. Update the usage string, the README and the tests, then run the test suite."
+    },
+    {
+      "id": "rename",
+      "size": "medium",
+      "prompt": "Rename the function calcTotal to computeCartTotal across the whole project: source, exports, tests and README. No reference to calcTotal may remain anywhere in the project. Keep behaviour identical and make sure the test suite passes."
+    },
+    {
+      "id": "cli-json",
+      "size": "medium",
+      "prompt": "Add a --json flag to the report command in src/cli.js. With --json the command prints exactly one line instead of the text report: a JSON object with the keys orderCount (number), totalCents (number) and total (the formatMoney string of totalCents). It must work together with --tax in any order. Update the usage string and the README, add a test, and run the test suite."
+    },
+    {
+      "id": "semver",
+      "size": "hard",
+      "fixture": "fixture-hard",
+      "prompt": "Implement compareVersions, satisfies and maxSatisfying in src/semver.js so that they follow the doc comment exactly, including every rewrite rule, the prerelease rule and every error case it lists. Add tests in test/semver.test.js and run the test suite."
+    },
+    {
+      "id": "billing-audit",
+      "size": "xl",
+      "fixture": "fixture-billing",
+      "hiddenEnv": { "TZ": "America/New_York" },
+      "prompt": "Several functions in src/billing/ do not do what their doc comments say, and test/billing.test.js does not catch it. Audit every function in src/billing/ against its doc comment and fix every mismatch you find, without changing the doc comments or the exported names. Add tests to test/billing.test.js that would have caught each bug. Run the test suite when you are done."
+    },
+    {
+      "id": "sheet",
+      "size": "xl",
+      "fixture": "fixture-sheet",
+      "prompt": "Finish the spreadsheet engine in src/sheet/ so that Sheet behaves exactly as src/sheet/SPEC.md specifies, including every error rule, the cycle rules and the performance requirement. You may restructure the code in src/sheet/ as you like, but keep Sheet and ERRORS exported from src/sheet/index.js. Add tests in test/sheet.test.js and run the test suite."
+    },
+    {
+      "id": "queue",
+      "size": "xl",
+      "fixture": "fixture-queue",
+      "prompt": "Implement createQueue in src/queue.js so that it follows its doc comment exactly, including the start order, retry and backoff rules, cancellation, pause/resume, clear, onIdle and the rule about unhandled rejections. Keep QueueClearedError as it is. Add tests in test/queue.test.js and run the test suite."
+    },
+    {
+      "id": "combo",
+      "size": "xxl",
+      "fixture": "fixture-combo",
+      "hiddenEnv": { "TZ": "America/New_York" },
+      "prompt": "This repository has three pieces of work. Do all three.\n1. Billing audit: several functions in src/billing/ do not do what their doc comments say, and test/billing.test.js does not catch it. Audit every function in src/billing/ against its doc comment and fix every mismatch you find, without changing the doc comments or the exported names. Add tests to test/billing.test.js that would have caught each bug.\n2. Spreadsheet: finish the engine in src/sheet/ so that Sheet behaves exactly as src/sheet/SPEC.md specifies, including every error rule, the cycle rules and the performance requirement. You may restructure the code in src/sheet/, but keep Sheet and ERRORS exported from src/sheet/index.js. Add tests in test/sheet.test.js.\n3. Queue: implement createQueue in src/queue.js so that it follows its doc comment exactly, including the start order, retry and backoff rules, cancellation, pause/resume, clear, onIdle and the rule about unhandled rejections. Keep QueueClearedError as it is. Add tests in test/queue.test.js.\nRun the whole test suite when you are done."
+    },
+    {
+      "id": "regex",
+      "size": "xl",
+      "fixture": "fixture-regex",
+      "prompt": "Implement compile in src/regex/index.js: a regular-expression engine that follows its doc comment exactly, including JavaScript's matching semantics for every supported construct and every SyntaxError case it lists. Do not use JavaScript's RegExp anywhere in src/regex/. You may split the engine into several files under src/regex/. Add tests in test/regex.test.js and run the test suite."
+    },
+    {
+      "id": "cron",
+      "size": "hard",
+      "fixture": "fixture-hard",
+      "prompt": "Implement nextRun in src/cron.js so that it follows its doc comment exactly, including every error case it lists. Add tests in test/cron.test.js and run the test suite."
+    },
+    {
+      "id": "expr",
+      "size": "hard",
+      "fixture": "fixture-hard",
+      "prompt": "Implement evaluate in src/expr.js so that it follows its doc comment exactly, including every error case it lists. Error classes and messages must match the doc comment exactly. Add tests in test/expr.test.js and run the test suite."
+    },
+    {
+      "id": "ledger-audit",
+      "size": "hard",
+      "fixture": "fixture-hard",
+      "prompt": "Several functions in src/ledger/ do not do what their doc comments say, and test/ledger.test.js does not catch it. Audit every function in src/ledger/ against its doc comment, fix every mismatch you find without changing the doc comments, and add tests to test/ledger.test.js that would have caught each bug. Run the test suite when you are done."
+    }
+  ]
+}

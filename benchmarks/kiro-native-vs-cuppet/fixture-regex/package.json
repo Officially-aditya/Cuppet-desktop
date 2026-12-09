@@ -1,0 +1,10 @@
+{
+  "name": "tinyregex",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A small regular-expression engine used as a disposable agent benchmark fixture.",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { ConversationDatabase } from '../src/runtime/database.mjs';
 import { createBenchmarkRecord } from '../src/runtime/execution/benchmark.mjs';
 import { ProjectManager } from '../src/runtime/projects.mjs';
+import { RuntimeTstManager } from '../src/runtime/runtime-tst-manager.mjs';
 import { RuntimeService } from '../src/runtime/service.mjs';
 
 const flags = parseFlags(process.argv.slice(2));
@@ -32,6 +33,7 @@ const projectId = `benchmark_project_${randomUUID()}`;
 const sessionId = `benchmark_session_${randomUUID()}`;
 let canonicalProjectRoot = projectPath;
 let service = null;
+let tst = null;
 const previousEnvironment = saveEnvironment([
   'CUPPET_PROVIDER_BENCHMARK',
   'CUPPET_EXECUTION_BENCHMARK_POLICY',
@@ -60,10 +62,19 @@ try {
   process.env.CUPPET_NONINTERACTIVE = '1';
 
   let benchmarkSample = null;
+  // Match the desktop runtime (src/runtime/main.mjs): without a TST manager the
+  // provider sees Cuppet's tools but tst_edit_batch, graph search and memory are unavailable.
+  if (flags.tst !== 'off') {
+    tst = new RuntimeTstManager({
+      dataDir: join(dataDir, 'tst'),
+      resolveProjectForSession: (id) => (id === sessionId ? { projectId, projectRoot: canonicalProjectRoot } : null),
+    });
+  }
   service = new RuntimeService({
     databasePath,
     dataDir,
     interactive: false,
+    ...(tst ? { tst } : {}),
     backgroundFactory: () => noOpBackgroundWorker(),
     emit: (event) => {
       if (event?.type === 'runtime.benchmark.sample' && event.sessionId === sessionId) benchmarkSample = event.sample;
@@ -109,6 +120,7 @@ try {
   if (!record.correctness.verified || !record.correctness.passed) process.exitCode = 1;
 } finally {
   await service?.close().catch(() => undefined);
+  await tst?.close().catch(() => undefined);
   restoreEnvironment(previousEnvironment);
   if (ownsDataDir && flags['keep-data'] !== true) await rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
 }
@@ -162,6 +174,7 @@ async function verifyBenchmark({ message, projectRoot, verifyCommand, expectOutp
 function noOpBackgroundWorker() {
   return {
     stats: { queued: 0, running: false, paused: true },
+    async ready() {},
     foregroundStarted() {},
     foregroundIdle() {},
     setProviderConfig() {},

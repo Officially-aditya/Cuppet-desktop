@@ -1,0 +1,10 @@
+{
+  "name": "billing",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Billing helpers used as a disposable agent benchmark fixture.",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

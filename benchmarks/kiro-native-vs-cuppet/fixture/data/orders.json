@@ -1,0 +1,5 @@
+[
+  { "id": "A-100", "items": [{ "sku": "mug", "priceCents": 1250, "qty": 2 }, { "sku": "tea", "priceCents": 899, "qty": 1 }] },
+  { "id": "A-101", "discountCode": "SAVE10", "items": [{ "sku": "kettle", "priceCents": 45000, "qty": 1 }] },
+  { "id": "A-102", "discountCode": "FLAT500", "items": [{ "sku": "tea", "priceCents": 899, "qty": 3 }] }
+]
