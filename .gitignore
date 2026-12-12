@@ -9,8 +9,7 @@ dist-renderer/
 .DS_Store
 .release/
 # Benchmark run output: disposable work dirs and raw ACP logs (logs include per-run local bridge tokens).
-.benchmark-results/kiro-vs-cuppet/
-.benchmark-results/swebench-pick/
+.benchmark-results/
 vendor/tst/*
 !vendor/tst/.gitkeep
 vendor/browsercontrol/*

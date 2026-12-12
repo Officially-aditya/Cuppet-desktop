@@ -31,7 +31,7 @@ export class ProviderRuntimeManager {
       configuration,
       projectRoot,
     }));
-    this.#codexRuntimeFactory = codexRuntimeFactory ?? (({ configuration }) => new CodexSessionRuntime({ configuration }));
+    this.#codexRuntimeFactory = codexRuntimeFactory ?? (({ configuration, projectRoot }) => new CodexSessionRuntime({ configuration, projectRoot }));
     this.#toolSessionFactory = toolSessionFactory ?? (options => new CuppetMcpToolSession(options));
     this.#usageRecorder = usageRecorder;
     this.#conversationBridge = conversationBridge;

@@ -5,15 +5,15 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { codexRuntimeKey } from '../src/runtime/codex-app-server.mjs';
 
-const RELEASE = 'rust-v0.171.0';
-const VERSION = '0.171.0';
+const RELEASE = 'rust-v0.177.3';
+const VERSION = '0.177.3';
 const ARTIFACTS = Object.freeze({
-  'darwin-arm64': { asset: 'codex-app-server-package-aarch64-apple-darwin.tar.gz', sha256: 'fe53328d2aa683e33ecef412a04ffb798025f65d7a41be9b09ad91fe91794402' },
-  'darwin-x64': { asset: 'codex-app-server-package-x86_64-apple-darwin.tar.gz', sha256: '047c0fbff055623590df793c5e31fca537299dea51132c1272f25698e439d512' },
-  'linux-x64': { asset: 'codex-app-server-package-x86_64-unknown-linux-musl.tar.gz', sha256: 'fbb41f283b22a161905a3849354ce7b7dd70c553ae422451aef908220fcabc8e' },
-  'linux-arm64': { asset: 'codex-app-server-package-aarch64-unknown-linux-musl.tar.gz', sha256: '73a7153f002d025db50fca0e11d43856bb726a732296818030ecb2e4a0cf0318' },
-  'win32-x64': { asset: 'codex-app-server-package-x86_64-pc-windows-msvc.tar.gz', sha256: '9b20001daac4387f94315013382c6853e40c8f63de0603be021e4a5e983c329c' },
-  'win32-arm64': { asset: 'codex-app-server-package-aarch64-pc-windows-msvc.tar.gz', sha256: '8a60e27c88bc567c8acab3338337b526e281bd08a76cf856f77a67b6a5e25a10' },
+  'darwin-arm64': { asset: 'codex-app-server-package-aarch64-apple-darwin.tar.gz', sha256: 'b3ac37367b48c7388b6814827e41089ab5dc65b44999e690de85b81f8df90084' },
+  'darwin-x64': { asset: 'codex-app-server-package-x86_64-apple-darwin.tar.gz', sha256: '424be3b183cdb13bbe539de8dd28e568c614d2708d1e122ae62b8da1bd4a08a3' },
+  'linux-x64': { asset: 'codex-app-server-package-x86_64-unknown-linux-musl.tar.gz', sha256: '1a60babf6e4b62981a2e67e95c4404b2263a4c2b1ca4e5c5e6aa65108993b81d' },
+  'linux-arm64': { asset: 'codex-app-server-package-aarch64-unknown-linux-musl.tar.gz', sha256: 'cce9f4fa29922d3444a7de1171368f2dc3dfd659cf733018bb09b5ac88c6c172' },
+  'win32-x64': { asset: 'codex-app-server-package-x86_64-pc-windows-msvc.tar.gz', sha256: '2dd369cfcba5c45c9eac0e7190f470725a5583643e131830968d39d656a39943' },
+  'win32-arm64': { asset: 'codex-app-server-package-aarch64-pc-windows-msvc.tar.gz', sha256: '97392dd949fc3d852e845c5d0e72c41a51e2330e48f60f2fd3f5501646045c62' },
 });
 
 const args = Object.fromEntries(process.argv.slice(2).map((value) => {

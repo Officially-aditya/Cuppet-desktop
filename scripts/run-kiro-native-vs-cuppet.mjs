@@ -30,9 +30,10 @@ const realBin = String(flags['kiro-bin'] ?? whichKiro());
 const tapShim = join(benchDir, 'kiro-acp-tap.mjs');
 const tapTargets = [join(outDir, 'tap-target.json'), join(resultsRoot, 'tap-target.json')];
 const resultsPath = join(outDir, 'results.jsonl');
+const MASK_AGENT = 'cuppet-masked';
 
 if (!tasks.length) throw new Error('no tasks selected');
-for (const arm of arms) if (!['native', 'cuppet'].includes(arm)) throw new Error(`unknown arm ${arm}`);
+for (const arm of arms) if (!['native', 'cuppet', 'cuppet-masked'].includes(arm)) throw new Error(`unknown arm ${arm}`);
 await mkdir(join(outDir, 'logs'), { recursive: true });
 await mkdir(join(outDir, 'cuppet-records'), { recursive: true });
 await chmod(tapShim, 0o755);
@@ -44,8 +45,8 @@ log(`model=${model} effort=${effort} reps=${reps} arms=${arms.join(',')} tasks=$
 for (let rep = repStart; rep < repStart + reps; rep += 1) {
   for (const [taskIndex, task] of tasks.entries()) {
     // Alternate which arm goes first so time-of-day / service drift does not favour one arm.
-    const order = (rep + taskIndex) % 2 === 0 ? ['native', 'cuppet'] : ['cuppet', 'native'];
-    for (const [position, arm] of order.filter((item) => arms.includes(item)).entries()) {
+    const order = (rep + taskIndex) % 2 === 0 ? [...arms] : [...arms].reverse();
+    for (const [position, arm] of order.entries()) {
       const runId = `${task.id}.r${rep}.${arm}`;
       // Kiro occasionally fails to apply --effort and silently falls back to its default
       // ("failed to set effort"). Such a run is not the configuration under test, so retry it.
@@ -56,11 +57,12 @@ for (let rep = repStart; rep < repStart + reps; rep += 1) {
         logPath = join(outDir, 'logs', `${runId}${suffix}.acp.jsonl`);
         const stderrPath = join(outDir, 'logs', `${runId}${suffix}.stderr.log`);
         await resetWorkDir(workDir, task.id);
+        if (arm === 'cuppet-masked') await installMaskAgent();
         const started = Date.now();
         try {
           run = arm === 'native'
             ? await runNative({ task, logPath, stderrPath })
-            : await runCuppet({ task, runId: `${runId}${suffix}`, logPath, stderrPath });
+            : await runCuppet({ task, runId: `${runId}${suffix}`, logPath, stderrPath, masked: arm === 'cuppet-masked' });
         } catch (error) {
           run = { exitCode: null, error: error?.message ?? String(error) };
         }
@@ -104,7 +106,7 @@ async function runNative({ task, logPath, stderrPath }) {
   return { exitCode: result.code, ...(result.timedOut ? { error: 'run timed out' } : {}) };
 }
 
-async function runCuppet({ task, runId, logPath, stderrPath }) {
+async function runCuppet({ task, runId, logPath, stderrPath, masked = false }) {
   for (const path of tapTargets) await writeFile(path, JSON.stringify({ realBin, log: logPath }), 'utf8');
   const recordPath = join(outDir, 'cuppet-records', `${runId}.jsonl`);
   const args = [
@@ -115,14 +117,14 @@ async function runCuppet({ task, runId, logPath, stderrPath }) {
     '--provider-id', 'kiro',
     '--model', model,
     '--effort', effort,
-    '--policy', 'optimized',
+    '--policy', masked ? 'masked' : 'optimized',
     '--cli-command', tapShim,
     '--turn-timeout-ms', String(runTimeoutMs - 60_000),
     '--output', recordPath,
   ];
   const result = await spawnLogged(process.execPath, args, {
     cwd: repoRoot, stdoutPath: `${stderrPath}.runner-stdout.log`, stderrPath,
-    env: { ...process.env, KIRO_TAP_TARGET: tapTargets[0] },
+    env: { ...process.env, KIRO_TAP_TARGET: tapTargets[0], ...(masked ? { CUPPET_MASK_KIRO_MODE: MASK_AGENT } : {}) },
   });
   const cuppetRecord = await readFile(recordPath, 'utf8').then((text) => JSON.parse(text.trim().split('\n').at(-1))).catch(() => null);
   const error = result.timedOut ? 'run timed out' : (cuppetRecord?.error ?? (cuppetRecord ? undefined : `runner exited ${result.code} without a record`));
@@ -131,6 +133,16 @@ async function runCuppet({ task, runId, logPath, stderrPath }) {
     cuppetRecord: cuppetRecord ? { execution: cuppetRecord.execution ?? cuppetRecord.metrics ?? null, usage: cuppetRecord.usage ?? null, elapsedMs: cuppetRecord.elapsedMs ?? null } : null,
     ...(error ? { error: String(error) } : {}),
   };
+}
+
+// cuppet-masked: Kiro runs its built-in grep in-process (never over ACP) and ignores hooks in ACP
+// sessions, so a workspace agent hides it. Searches then use the shell, which reaches Cuppet as
+// terminal/create and is answered with tst_explore. The agent adds no prompt of its own.
+// It lives in .kiro/ (git-excluded) so the verifier and changed-file report ignore it.
+async function installMaskAgent() {
+  await mkdir(join(workDir, '.kiro', 'agents'), { recursive: true });
+  await writeFile(join(workDir, '.kiro', 'agents', `${MASK_AGENT}.json`), `${JSON.stringify({ name: MASK_AGENT, description: 'Cuppet masked benchmark arm', tools: ['*'], excludedTools: ['grep_search', 'grep', 'glob'] }, null, 2)}\n`);
+  await appendFile(join(workDir, '.git', 'info', 'exclude'), '\n.kiro/\n');
 }
 
 function spawnLogged(command, args, { cwd, stdoutPath, stderrPath, env = process.env }) {

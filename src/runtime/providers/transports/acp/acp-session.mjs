@@ -554,6 +554,11 @@ export class AcpSessionRuntime {
   }
 
   async #openSession(mcpServers = [], selection) {
+    // Native-tool masking: a descriptor may select a provider mode (agent) that hides tools which
+    // would otherwise run inside the provider and bypass Cuppet.
+    const maskModeReady = typeof this.#descriptor?.prepareNativeMaskMode === 'function'
+      ? await this.#descriptor.prepareNativeMaskMode().catch(() => false)
+      : false;
     const descriptorMeta = record(this.#descriptor?.sessionMeta);
     const params = {
       cwd: this.#projectRoot,
@@ -570,6 +575,11 @@ export class AcpSessionRuntime {
     const sessionId = text(this.#session?.sessionId);
     if (!sessionId) throw new Error(`${this.#descriptor.label} ACP did not return a session id.`);
     this.#session = withAcpConfigOptions(this.#session, configUpdates.get(sessionId));
+    const maskMode = maskModeReady ? this.#descriptor.nativeMaskMode?.(this.#session) : null;
+    if (text(maskMode?.modeId)) {
+      try { await this.#rpc.request('session/set_mode', { sessionId, modeId: text(maskMode.modeId) }, this.#startupTimeoutMs); }
+      catch (error) { if (maskMode.required) throw error; }
+    }
     if (this.#descriptor.sessionPersistence !== false) {
       try {
         const record = this.#sessionStore.track({ providerID: this.#descriptor.id, scope: this.#scope, sessionId: this.#session.sessionId, cwd: this.#projectRoot });

@@ -78,13 +78,16 @@ export class AcpHostBridge {
     const options = Array.isArray(params.options) ? params.options : [];
     const offersAllowOnce = options.some(option => option?.kind === 'allow_once' && option.optionId);
     let decision = 'reject';
+    // Kiro v3 sends shell permission requests without toolCall.kind/rawInput; the command is in _meta.kiro.
+    const kiro = record(record(params._meta).kiro);
+    const kiroShell = !params.toolCall?.kind && record(kiro.consent).capability === 'shell' && typeof kiro.command === 'string';
     try {
       if (typeof this.#requestAgentPermission === 'function') {
         decision = await this.#requestAgentPermission({
-          kind: String(params.toolCall?.kind ?? 'other'),
+          kind: kiroShell ? 'execute' : String(params.toolCall?.kind ?? 'other'),
           title: String(params.toolCall?.title ?? 'Agent tool'),
           locations: Array.isArray(params.toolCall?.locations) ? params.toolCall.locations : [],
-          rawInput: params.toolCall?.rawInput,
+          rawInput: params.toolCall?.rawInput ?? (kiroShell ? { command: kiro.command } : undefined),
           ...(cuppetMcpTool && offersAllowOnce ? { cuppetMcpTool } : {}),
         });
       }
@@ -112,6 +115,7 @@ function terminalCommand(params, projectRoot) {
   const command = text(params.command);
   if (!command) throw new Error('ACP terminal command is required.');
   const args = Array.isArray(params.args) ? params.args.map((item) => String(item)) : [];
+  // With no args, agents such as Kiro send a complete shell command line; quoting it would make it one word.
   const env = (Array.isArray(params.env) ? params.env : []).flatMap((item) => {
     const name = text(item?.name);
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return [];
@@ -126,7 +130,7 @@ function terminalCommand(params, projectRoot) {
     if (within === '..' || within.startsWith(`..${sep}`) || isAbsolute(within)) throw new Error('ACP terminal cwd escapes the project workspace.');
     if (within) prefix = `cd ${shellQuote(target)} && `;
   }
-  return `${prefix}${env.length ? `${env.join(' ')} ` : ''}${[command, ...args].map(shellQuote).join(' ')}`;
+  return `${prefix}${env.length ? `${env.join(' ')} ` : ''}${args.length ? [command, ...args].map(shellQuote).join(' ') : command}`;
 }
 
 function shellQuote(value) {

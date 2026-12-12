@@ -9,8 +9,10 @@ export async function summarize(resultsPath, { jsonPath, markdownPath } = {}) {
   const byTask = Object.fromEntries(tasks.map((taskId) => [taskId, Object.fromEntries(arms.map((arm) => [arm, armStats(records.filter((record) => record.arm === arm && record.taskId === taskId))]))]));
 
   const pairs = [];
-  for (const record of records.filter((item) => item.arm === 'native')) {
-    const partner = records.find((item) => item.arm === 'cuppet' && item.taskId === record.taskId && item.rep === record.rep);
+  // Pair the first two arms that ran: native vs cuppet, or cuppet vs cuppet-masked.
+  const [baseArm, otherArm] = arms.includes('native') ? ['native', arms.find((arm) => arm !== 'native') ?? 'cuppet'] : ['cuppet', 'cuppet-masked'];
+  for (const record of records.filter((item) => item.arm === baseArm)) {
+    const partner = records.find((item) => item.arm === otherArm && item.taskId === record.taskId && item.rep === record.rep);
     if (partner) pairs.push({ taskId: record.taskId, rep: record.rep, native: record, cuppet: partner });
   }
   const creditRatios = pairs.filter((pair) => pair.native.metrics.credits > 0 && pair.cuppet.metrics.credits > 0).map((pair) => pair.cuppet.metrics.credits / pair.native.metrics.credits);
@@ -18,6 +20,8 @@ export async function summarize(resultsPath, { jsonPath, markdownPath } = {}) {
   const nativeOnly = pairs.filter((pair) => pair.native.passed && !pair.cuppet.passed).length;
   const moreCredits = pairs.filter((pair) => pair.cuppet.metrics.credits > pair.native.metrics.credits).length;
   const paired = {
+    baseArm,
+    otherArm,
     pairs: pairs.length,
     cuppetUsedMoreCredits: moreCredits,
     creditRatioMedian: median(creditRatios),
@@ -95,11 +99,11 @@ function markdown(summary, arms, tasks) {
   lines.push('', '## Per task (passed/runs, median credits)', '', '| task | ' + arms.join(' | ') + ' |', '|---|' + arms.map(() => '---').join('|') + '|');
   for (const taskId of tasks) lines.push(`| ${taskId} | ${arms.map((arm) => { const stats = summary.byTask[taskId][arm]; return `${stats.passed}/${stats.runs}, ${format(stats.creditsMedian)}`; }).join(' | ')} |`);
   const paired = summary.paired;
-  lines.push('', '## Paired (same task, same repetition)', '',
+  lines.push('', `## Paired (same task, same repetition): ${paired.otherArm} vs ${paired.baseArm}`, '',
     `- pairs: ${paired.pairs}`,
-    `- Cuppet used more credits in ${paired.cuppetUsedMoreCredits}/${paired.pairs} pairs (sign test p=${format(paired.creditsSignTestTwoSidedP)})`,
-    `- credit ratio Cuppet/native: median ${format(paired.creditRatioMedian)}, geometric mean ${format(paired.creditRatioGeomean)}`,
-    `- correctness: both pass ${paired.correctness.bothPass}, both fail ${paired.correctness.bothFail}, only Cuppet passed ${paired.correctness.cuppetOnly}, only native passed ${paired.correctness.nativeOnly} (sign test p=${format(paired.correctness.signTestTwoSidedP)})`,
+    `- ${paired.otherArm} used more credits in ${paired.cuppetUsedMoreCredits}/${paired.pairs} pairs (sign test p=${format(paired.creditsSignTestTwoSidedP)})`,
+    `- credit ratio ${paired.otherArm}/${paired.baseArm}: median ${format(paired.creditRatioMedian)}, geometric mean ${format(paired.creditRatioGeomean)}`,
+    `- correctness: both pass ${paired.correctness.bothPass}, both fail ${paired.correctness.bothFail}, only ${paired.otherArm} passed ${paired.correctness.cuppetOnly}, only ${paired.baseArm} passed ${paired.correctness.nativeOnly} (sign test p=${format(paired.correctness.signTestTwoSidedP)})`,
     '');
   return `${lines.join('\n')}\n`;
 }

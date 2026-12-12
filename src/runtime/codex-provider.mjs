@@ -1,8 +1,10 @@
-import { mkdir } from 'node:fs/promises';
+import { appendFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodexAppServerClient, resolveCodexAppServerCommand } from './codex-app-server.mjs';
 import { parseCodexAccount } from './codex-account.mjs';
+import { CodexNativeMask } from './codex-native-mask.mjs';
+import { isMaskedBenchmark, nativeMaskingFor } from './execution/search-masking.mjs';
 import { codexRateLimitRetryAt } from './provider-plan-usage.mjs';
 import { inspectProviderRateLimit } from './provider-rate-limit.mjs';
 import { providerActivity } from './providers/activity.mjs';
@@ -37,12 +39,15 @@ export class CodexSubscriptionProvider {
 
 export class CodexSessionRuntime {
   #configuration;
+  #projectRoot;
+  #mask = null;
   #client = null;
   #state = 'idle';
   #activeTurn = null;
 
-  constructor({ configuration = {} } = {}) {
+  constructor({ configuration = {}, projectRoot = null } = {}) {
     this.#configuration = { ...configuration };
+    this.#projectRoot = typeof projectRoot === 'string' && projectRoot ? projectRoot : null;
   }
 
   async start() {
@@ -56,10 +61,15 @@ export class CodexSessionRuntime {
       throw new Error('Official Codex app-server is unavailable. Reinstall Cuppet or configure CUPPET_CODEX_APP_SERVER_BIN for development.');
     }
     await mkdir(SAFE_CODEX_CWD, { recursive: true, mode: 0o700 });
+    // Native-tool masking (default for Codex): Codex keeps its native tools and a session hook routes
+    // them through Cuppet. Benchmarks let unserved calls run natively; product sessions deny them.
+    if (!this.#mask && nativeMaskingFor('codex') && this.#projectRoot && typeof this.#configuration.clientFactory !== 'function') {
+      this.#mask = await CodexNativeMask.create({ projectRoot: this.#projectRoot, strict: !isMaskedBenchmark() });
+    }
 
     const client = typeof this.#configuration.clientFactory === 'function'
       ? this.#configuration.clientFactory(launch)
-      : new CodexAppServerClient(launch);
+      : new CodexAppServerClient(this.#mask ? { ...launch, env: { ...(launch.env ?? process.env), ...this.#mask.env } } : launch);
     this.#client = client;
     this.#installClientHandlers(client);
     try {
@@ -88,7 +98,12 @@ export class CodexSessionRuntime {
     const client = this.#client;
     if (!client) throw new Error('Codex app-server is unavailable.');
 
-    const dynamicTools = toDynamicTools(hooks.tools);
+    // Masked: Codex's shell and apply_patch replace Cuppet's file/shell tools. Product sessions keep
+    // Cuppet's other tools (memory, questions, plans, git_push, background processes, ...); the
+    // benchmark arm measured Codex with no dynamic tools at all.
+    const dynamicTools = this.#mask
+      ? (isMaskedBenchmark() ? [] : toDynamicTools(withoutMaskedTools(hooks.tools)))
+      : toDynamicTools(hooks.tools);
     if (dynamicTools.length && typeof hooks.executeTool !== 'function') throw new Error('Cuppet tool execution bridge is unavailable for Codex.');
     const completed = deferred();
     // Cancellation and process exit can happen while a startup request is pending.
@@ -118,7 +133,21 @@ export class CodexSessionRuntime {
     if (hooks.signal?.aborted) turn.abortListener();
 
     try {
-      const threadParams = {
+      const quality = [
+        'Do not stop with an incomplete task or a partial fix. Address all stated requirements and validate relevant edge cases before declaring completion; passing the first available check is not sufficient.',
+        'For implementation work, run meaningful tests against the full requirements before marking the task complete. Include boundary and failure cases that could disprove the fix, not only happy-path checks or tests tailored to pass the current code. Where practical, confirm new regression tests fail on the original code and pass with the fix; investigate failures rather than weakening the tests.',
+      ];
+      const threadParams = this.#mask ? {
+        // Masked: the model works in the project with Codex's own tools; every shell call and patch is
+        // executed by Cuppet in the PreToolUse hook and Codex only replays the result.
+        cwd: this.#projectRoot,
+        approvalPolicy: 'never',
+        sandbox: 'workspace-write',
+        ephemeral: true,
+        serviceName: 'Cuppet',
+        developerInstructions: quality.join('\n'),
+        dynamicTools,
+      } : {
         cwd: SAFE_CODEX_CWD,
         approvalPolicy: 'never',
         sandbox: 'read-only',
@@ -128,18 +157,22 @@ export class CodexSessionRuntime {
           'Cuppet is the sole authority for filesystem, shell, memory, questions, edits, validation, and project state.',
           'Use only the dynamic Cuppet tools supplied by the host for those operations.',
           'Do not use Codex built-in shell, filesystem, patch, web, or mutation tools. The Codex working directory is intentionally not the user project.',
-          'Do not stop with an incomplete task or a partial fix. Address all stated requirements and validate relevant edge cases before declaring completion; passing the first available check is not sufficient.',
-          'For implementation work, run meaningful tests against the full requirements before marking the task complete. Include boundary and failure cases that could disprove the fix, not only happy-path checks or tests tailored to pass the current code. Where practical, confirm new regression tests fail on the original code and pass with the fix; investigate failures rather than weakening the tests.',
+          ...quality,
         ].join('\n'),
         dynamicTools,
       };
       if (selection.model && selection.model !== 'codex-default') threadParams.model = selection.model;
       const configuredEffort = reasoningEffort(selection.effort);
       if (configuredEffort) threadParams.config = { model_reasoning_effort: configuredEffort };
+      if (this.#mask) {
+        this.#mask.setExecutor(hooks.executeTool);
+        threadParams.config = { ...(threadParams.config ?? {}), hooks: await trustedMaskHooks(request, threadParams, this.#mask.hooksConfig()) };
+      }
 
       const startedThread = await request('thread/start', threadParams);
       turn.threadId = String(record(startedThread).thread?.id ?? '');
       if (!turn.threadId) throw new Error('Codex app-server did not return a thread ID.');
+      if (this.#mask) await assertMaskHooksTrusted(request, turn.threadId);
 
       // Emit Cuppet's turn state before issuing turn/start. Some app-server
       // implementations can deliver notifications immediately after accepting
@@ -187,6 +220,10 @@ export class CodexSessionRuntime {
       }
       throw error;
     } finally {
+      this.#mask?.setExecutor(null);
+      if (this.#mask && process.env.CUPPET_CODEX_MASK_STATS) {
+        await appendFile(process.env.CUPPET_CODEX_MASK_STATS, `${JSON.stringify({ at: Date.now(), threadId: turn.threadId, ...this.#mask.stats })}\n`).catch(() => undefined);
+      }
       if (turn.abortListener) hooks.signal?.removeEventListener('abort', turn.abortListener);
       if (this.#activeTurn === turn) this.#activeTurn = null;
       if (this.#state !== 'closed' && this.#client) this.#state = 'ready';
@@ -222,6 +259,7 @@ export class CodexSessionRuntime {
     const client = this.#client;
     this.#client = null;
     await client?.close().catch(() => undefined);
+    await this.#mask?.close().catch(() => undefined);
   }
 
   #installClientHandlers(client) {
@@ -241,6 +279,7 @@ export class CodexSessionRuntime {
       const turn = this.#activeTurn;
       if (!turn?.threadId) return;
       const params = record(message.params);
+      if (this.#mask && message.method === 'item/completed') this.#mask.observeItem(record(params.item));
       if (message.method === 'error' && params.willRetry === false) {
         if (params.threadId && String(params.threadId) !== turn.threadId) return;
         if (turn.turnId && params.turnId && String(params.turnId) !== turn.turnId) return;
@@ -339,6 +378,34 @@ async function handleServerRequest({ client, message, executeTool, signal }) {
   client.respondError(message.id, `Unsupported Codex server request: ${message.method}`, -32601);
 }
 
+/**
+ * Codex runs a non-managed hook only after its exact definition is trusted. Trust is recorded against
+ * each hook's hash (as /hooks does in ~/.codex/config.toml); read the hashes from a model-free
+ * thread and trust them for this session only, leaving the user's Codex config untouched.
+ */
+async function trustedMaskHooks(request, threadParams, hooks) {
+  const probe = await request('thread/start', { ...threadParams, config: { ...(threadParams.config ?? {}), hooks } });
+  const listed = record(await request('hooks/list', { threadId: String(record(probe).thread?.id ?? '') }));
+  const state = {};
+  for (const entry of array(listed.data)) {
+    for (const hook of array(record(entry).hooks)) {
+      if (hook?.source === 'sessionFlags' && typeof hook.key === 'string' && typeof hook.currentHash === 'string') state[hook.key] = { trusted_hash: hook.currentHash };
+    }
+  }
+  if (!Object.keys(state).length) throw new Error('Codex did not register the Cuppet masking hook.');
+  return { ...hooks, state };
+}
+
+async function assertMaskHooksTrusted(request, threadId) {
+  const listed = record(await request('hooks/list', { threadId }));
+  const hooks = array(listed.data).flatMap((entry) => array(record(entry).hooks)).filter((hook) => hook?.source === 'sessionFlags');
+  if (!hooks.length || hooks.some((hook) => hook.trustStatus !== 'trusted' || hook.enabled === false)) {
+    throw new Error('Codex did not trust the Cuppet masking hook; refusing to run the masked turn unmasked.');
+  }
+}
+
+function array(value) { return Array.isArray(value) ? value : []; }
+
 function normalizeCodexSelection(selection, configuration) {
   if (selection === undefined) return codexSessionSelection(configuration);
   const source = record(selection);
@@ -362,6 +429,12 @@ function dynamicToolContentItems(result) {
   }
   if (!output.length) output.push({ type: 'inputText', text: String(result?.output ?? '').slice(0, 128 * 1024) });
   return output;
+}
+
+// Tools whose work Codex's native shell/apply_patch already covers under masking.
+const MASKED_CUPPET_TOOLS = new Set(['tst_explore', 'tst_read', 'tst_edit_batch', 'tst_validate', 'cuppet_execute', 'workspace_read', 'workspace_edit', 'workspace_write', 'bash']);
+function withoutMaskedTools(definitions) {
+  return (Array.isArray(definitions) ? definitions : []).filter((definition) => !MASKED_CUPPET_TOOLS.has(String(definition?.function?.name ?? '')));
 }
 
 function toDynamicTools(definitions) {

@@ -1,6 +1,8 @@
 import { resolveCopilotAcpRuntime } from './copilot-acp-runtime.mjs';
 import { assertOpenCodeProjectAccess, prepareOpenCodeAcpEnvironment } from './providers/opencode-mcp.mjs';
 import { deleteCopilotSessions, deleteGrokSessions, deleteKiroSessions } from './providers/session-cleanup.mjs';
+import { nativeMaskingFor } from './execution/search-masking.mjs';
+import { kiroMaskMode, prepareKiroMaskMode } from './providers/kiro-mask-agent.mjs';
 
 const DESCRIPTORS = Object.freeze({
   opencode: descriptor({
@@ -87,6 +89,8 @@ const DESCRIPTORS = Object.freeze({
     sessionDeleteMethod: initialized => kiroAcpExtensionMethods(initialized)?.includes('_kiro/session/delete') ? '_kiro/session/delete' : null,
     promptMeta: initialized => kiroAcpExtensionMethods(initialized) ? { kiro: { contextBreakdown: 'summary' } } : null,
     promptToolInstructions: kiroPromptToolInstructions,
+    prepareNativeMaskMode: prepareKiroMaskMode,
+    nativeMaskMode: kiroMaskMode,
     sessionCommandSettings: [
       {
         id: 'effort',
@@ -121,6 +125,7 @@ function kiroMcpPermissionIdentity(params, initialized) {
 
 function kiroPromptToolInstructions(initialized, toolSession) {
   if (!kiroAcpExtensionMethods(initialized)) return '';
+  if (nativeMaskingFor('kiro')) return '';
   const catalog = toolSession?.toolCatalog?.();
   if (!catalog?.toolNames.length) return '';
   return [

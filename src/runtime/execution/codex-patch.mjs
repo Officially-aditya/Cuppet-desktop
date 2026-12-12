@@ -122,3 +122,20 @@ export function applyCodexChunks(content, chunks) {
   if (lines.at(-1) !== '') lines.push('');
   return lines.join('\n');
 }
+
+/**
+ * A patch that rewrites each already-applied file with its current bytes, so Codex's own apply_patch
+ * reports the same per-file result (A/M) without changing anything. Untouched sections pass through.
+ */
+export function identityPatch(files, applied) {
+  const out = ['*** Begin Patch'];
+  for (const file of files) {
+    const content = applied.get(file);
+    if (content === undefined) { out.push(...file.section); continue; }
+    if (file.kind === 'add') { out.push(`*** Add File: ${file.path}`, ...content.split('\n').slice(0, -1).map((line) => `+${line}`)); continue; }
+    const first = content.split('\n')[0];
+    out.push(`*** Update File: ${file.path}`, '@@', `-${first}`, `+${first}`);
+  }
+  out.push('*** End Patch');
+  return out.join('\n');
+}

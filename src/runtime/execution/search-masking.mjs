@@ -5,7 +5,7 @@ export function isMaskedBenchmark(env = process.env) {
 }
 
 // OpenCode additionally requires a successful v2 plugin handshake before switching policies.
-export const NATIVE_MASKING_BACKENDS = Object.freeze(['opencode']);
+export const NATIVE_MASKING_BACKENDS = Object.freeze(['kiro', 'codex', 'opencode']);
 
 /**
  * Whether native-tool masking applies to a provider backend. Benchmark runs keep their

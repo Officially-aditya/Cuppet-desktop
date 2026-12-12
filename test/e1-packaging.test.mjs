@@ -63,8 +63,8 @@ test('package metadata makes bootstrap security, audit, and ASAR packaging autho
   assert.equal(pkg.devDependencies['node-pty'], undefined, 'the interactive terminal must ship in production builds');
   assert.deepEqual(
     pkg.build.asarUnpack,
-    ['src/runtime/providers/transports/acp/cuppet-mcp-stdio.mjs', 'src/runtime/providers/opencode-steering/**/*', 'node_modules/node-pty/**/*'],
-    'external ACP, OpenCode steering, and native terminal helpers must be available outside ASAR',
+    ['src/runtime/providers/transports/acp/cuppet-mcp-stdio.mjs', 'src/runtime/codex-mask-hook.mjs', 'src/runtime/providers/opencode-steering/**/*', 'node_modules/node-pty/**/*'],
+    'external ACP, Codex masking hook, OpenCode steering, and native terminal helpers must be available outside ASAR',
   );
   assert.equal(pkg.devDependencies.electron, '44.9.3');
   assert.equal(pkg.devDependencies['electron-builder'], '26.15.3');

@@ -18,10 +18,36 @@ test('ACP session receives Cuppet tools when its descriptor enables the bridge',
   mcpToolBridge: true,
 }));
 
-test('Kiro V3 receives exact MCP resource IDs and can use read-only tools in Plan mode', { timeout: 5_000 }, () => assertCuppetToolsAvailable(localCliDescriptor('kiro'), {
-  fixtureArgs: ['kiro-v3'],
-  mode: 'plan',
-}));
+// Kiro native-tool masking (the product default) drops the resource-ID list; this test covers the
+// unmasked path, so it opts out with CUPPET_NATIVE_MASKING=0 (also keeps ~/.kiro untouched).
+test('Kiro V3 receives exact MCP resource IDs and can use read-only tools in Plan mode', { timeout: 5_000 }, async () => {
+  const previous = process.env.CUPPET_NATIVE_MASKING;
+  process.env.CUPPET_NATIVE_MASKING = '0';
+  try {
+    await assertCuppetToolsAvailable(localCliDescriptor('kiro'), { fixtureArgs: ['kiro-v3'], mode: 'plan' });
+  } finally {
+    if (previous === undefined) delete process.env.CUPPET_NATIVE_MASKING;
+    else process.env.CUPPET_NATIVE_MASKING = previous;
+  }
+});
+
+test('Kiro mask mode is selected only when Kiro lists the agent and the session is on its default mode', async () => {
+  const { KIRO_MASK_AGENT, KIRO_MASK_AGENT_CONFIG, ensureKiroMaskAgent, kiroMaskMode } = await import('../src/runtime/providers/kiro-mask-agent.mjs');
+  const listed = { availableModes: [{ id: 'vibe' }, { id: KIRO_MASK_AGENT }] };
+  assert.deepEqual(kiroMaskMode({ modes: { ...listed, currentModeId: 'vibe' } }), { modeId: KIRO_MASK_AGENT, required: false });
+  assert.equal(kiroMaskMode({ modes: { ...listed, currentModeId: 'spec' } }), null);
+  assert.equal(kiroMaskMode({ modes: { availableModes: [{ id: 'vibe' }], currentModeId: 'vibe' } }), null);
+  assert.equal(kiroMaskMode({}), null);
+  const { mkdtemp, readFile, rm } = await import('node:fs/promises');
+  const home = await mkdtemp(join(tmpdir(), 'cuppet-kiro-home-'));
+  try {
+    assert.equal(await ensureKiroMaskAgent({ home }), true);
+    assert.equal(await readFile(join(home, '.kiro', 'agents', `${KIRO_MASK_AGENT}.json`), 'utf8'), KIRO_MASK_AGENT_CONFIG);
+    assert.deepEqual(JSON.parse(KIRO_MASK_AGENT_CONFIG).excludedTools, ['grep_search', 'grep', 'glob']);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 async function assertCuppetToolsAvailable(descriptor, { fixtureArgs = [], mode = 'build' } = {}) {
   const provider = new AcpProviderAdapter({ providerID: descriptor.id, cliCommand: process.execPath, cliArgs: [fixture, ...fixtureArgs] }, { descriptor });
