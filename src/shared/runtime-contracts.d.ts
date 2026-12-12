@@ -20,6 +20,8 @@ export interface AuthorizationInput {
   projectRoot?: string | null;
   description?: string;
   planMode?: boolean;
+  /** Require an explicit approval for this request even when local policy would allow it automatically. */
+  forcePrompt?: boolean;
   signal?: AbortSignal;
   fingerprintKey?: string;
 }

@@ -145,6 +145,21 @@ This is a backend descriptor policy, not a Claude-specific runtime fork. Future 
 
 Availability is not enough. Cuppet must make the optimized path authoritative.
 
+### OpenCode v2 native tool masking
+
+For project chats, Cuppet's private OpenCode plugin keeps the model's native tool descriptions and input schemas. After the authenticated plugin registers and binds to the current ACP session, Cuppet omits the repeated tool policy and hides `tst_read`, `tst_explore`, `tst_edit_batch`, `tst_validate` and `cuppet_execute` from MCP discovery. Memory, planning, Git and the other Cuppet tools remain available. Each new turn revokes the previous session's access, including queued requests.
+
+| OpenCode call | Cuppet execution |
+| --- | --- |
+| `read` | Bounded `tst_read` for text, a directory listing for folders |
+| `grep` and `glob` | `tst_explore` pages, with sandboxed ripgrep for regex and hidden-file searches |
+| `edit`, `write` and `patch` | Checked edit batches for file creation and updates. An existing empty file uses the permission-checked workspace writer. Patch moves and deletions are rejected. |
+| `shell` | Masked reads, searches and writes when supported, `tst_validate` for test commands, Cuppet's command and background process tools otherwise |
+
+OpenCode permission checks precede Cuppet authorization. Rejections and cancellations stop the call. The plugin accepts workspace paths only and rejects symlink aliases. OpenCode v1, sessions without the plugin capability and `CUPPET_NATIVE_MASKING=0` keep the ordinary optimized policy described below.
+
+Run `node scripts/smoke-opencode-native-mask.mjs` with OpenCode v2 and the staged TST runtime to compare matched requests against the unmasked policy. The test uses a temporary project and a local mock model. Set `CUPPET_OPENCODE_SMOKE_OUTPUT` to a fresh directory to save the paired messages and schemas for token counting. These comparisons measure request overhead. Billed usage also depends on model responses, caching and the number of tool calls.
+
 ### Mutation
 
 1. Providers receive `tst_edit_batch` but do not receive raw `workspace_edit` / `workspace_write`.

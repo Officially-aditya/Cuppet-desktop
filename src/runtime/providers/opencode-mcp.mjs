@@ -33,7 +33,8 @@ export async function prepareOpenCodeAcpEnvironment(environment, configuration, 
 }
 
 export function openCodeMcpEnvironment(environment, version, mcpServers = []) {
-  if ((parseSemanticVersion(version)?.parts[0] ?? 0) < 2) return environment;
+  const major = parseSemanticVersion(version)?.parts[0] ?? 0;
+  if (major < 2) return environment;
   const config = environment.OPENCODE_CONFIG_CONTENT ? JSON5.parse(environment.OPENCODE_CONFIG_CONTENT) : {};
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('OpenCode inline configuration must be an object.');
   const mcp = config.mcp ?? {};
@@ -42,14 +43,18 @@ export function openCodeMcpEnvironment(environment, version, mcpServers = []) {
   // private OpenCode server from launching the same global browserControl port.
   const browserControl = servers.browserControl ?? { type: 'local', command: [process.execPath] };
   const bridge = mcpServers.find((server) => server.name === 'cuppet-runtime');
-  const { endpoint, token } = bridge?.steering ?? {};
+  const { endpoint, token, nativeTools, hiddenTools } = bridge?.steering ?? {};
+  const options = { endpoint, token };
+  if (major === 2 && nativeTools?.length) {
+    Object.assign(options, { nativeTools, hiddenTools });
+  }
   const pluginPath = fileURLToPath(new URL('./opencode-steering', import.meta.url)).replace(`${sep}app.asar${sep}`, `${sep}app.asar.unpacked${sep}`);
   return {
     ...environment,
     OPENCODE_CONFIG_CONTENT: JSON.stringify({
       ...config,
       mcp: { ...mcp, servers: { ...servers, browserControl: { ...browserControl, disabled: true } } },
-      ...(endpoint && token ? { plugins: [...(config.plugins ?? []), { package: pluginPath, options: { endpoint, token } }] } : {}),
+      ...(endpoint && token ? { plugins: [...(config.plugins ?? []), { package: pluginPath, options }] } : {}),
     }),
   };
 }

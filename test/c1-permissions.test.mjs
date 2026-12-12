@@ -77,6 +77,54 @@ test('ordinary reads remain automatic while sensitive reads prompt and protected
   } finally { broker.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('provider prompts override automatic grants but preserve plan and resource denials', async t => {
+  const { dir, root } = await fixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const broker = new PermissionBroker();
+  const unattended = new PermissionBroker({ interactive: false });
+  t.after(() => { broker.close(); unattended.close(); });
+  const input = { sessionId: 'provider', projectRoot: root, forcePrompt: true };
+  const read = { ...input, action: 'read', resources: ['src/app.js'] };
+  const shell = { ...input, action: 'bash', resources: ['git status'] };
+  for (const mode of [false, true, 'full']) {
+    broker.setAuto(input.sessionId, mode);
+    unattended.setAuto(input.sessionId, mode);
+    for (const operation of [read, shell]) {
+      await assert.rejects(unattended.authorize(operation), { code: 'interaction_required' });
+      const pending = broker.authorize(operation);
+      const [request] = await waitPending(broker, input.sessionId);
+      assert.equal(request.autoEligible, false);
+      assert.deepEqual(request.resources, operation.resources);
+      broker.reply(request.id, 'reject');
+      await assert.rejects(pending, { code: 'permission_denied' });
+    }
+    await assert.rejects(unattended.authorize({ ...read, action: 'edit', planMode: true }), { code: 'plan_mode_read_only' });
+  }
+  unattended.setAuto(input.sessionId, false);
+  await assert.rejects(unattended.authorize({ ...read, resources: ['.cuppet/credentials.json'] }), { code: 'protected_resource' });
+  await assert.rejects(broker.authorize({ ...shell, signal: AbortSignal.abort() }), { name: 'AbortError' });
+  assert.deepEqual(broker.list(), []);
+});
+
+test('provider prompt approvals stay separate from ordinary approvals and only repeat for the exact request', async t => {
+  const broker = new PermissionBroker();
+  t.after(() => broker.close());
+  const input = { sessionId: 'provider', action: 'bash', resources: ['npm test'], fingerprintKey: 'first' };
+  for (const forcePrompt of [false, true]) {
+    const pending = broker.authorize({ ...input, forcePrompt });
+    const [request] = await waitPending(broker, input.sessionId);
+    broker.reply(request.id, 'always');
+    assert.equal((await pending).source, 'session-exact');
+  }
+  const forced = { ...input, forcePrompt: true };
+  assert.equal((await broker.authorize(forced)).source, 'session-exact');
+  await assert.rejects(broker.authorize({ ...forced, planMode: true }), { code: 'plan_mode_read_only' });
+  const changed = broker.authorize({ ...forced, fingerprintKey: 'second' });
+  const [request] = await waitPending(broker, input.sessionId);
+  broker.reply(request.id, 'once');
+  assert.equal((await changed).source, 'user-once');
+});
+
 test('direct provider credential access is denied in Default, Auto and Full Access while ordinary files remain usable', async (t) => {
   const { dir, root } = await fixture();
   t.after(() => rm(dir, { recursive: true, force: true }));

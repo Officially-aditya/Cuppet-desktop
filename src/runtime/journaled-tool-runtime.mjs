@@ -6,6 +6,7 @@ import { ProviderRuntimeManager } from './providers/runtime-manager.mjs';
 import { ExecutionKernel } from './execution/execution-kernel.mjs';
 import { executionCapabilities } from './execution/execution-capabilities.mjs';
 import { diffExecutionSnapshots } from './execution/benchmark.mjs';
+import { nativeMaskingFor } from './execution/search-masking.mjs';
 import { activityFromToolRuntimeEvent, isProviderActivity, providerActivity } from './providers/activity.mjs';
 
 export class JournaledToolRuntime {
@@ -56,7 +57,17 @@ export class JournaledToolRuntime {
   async run(options) {
     const initialMessageId = latestAssistantMessageID(this.#db, options.sessionId);
     const currentMessageId = () => options.getAssistantMessageId?.() || latestAssistantMessageID(this.#db, options.sessionId) || initialMessageId;
-    const nativeAgentInstructions = providerOwnsAgentInstructions(options.adapter);
+    const backendId = providerBackendId(options.adapter);
+    const requestedPolicy = this.#benchmark
+      ? this.#benchmark.policy
+      : (nativeMaskingFor(backendId) ? 'masked' : 'optimized');
+    // OpenCode v1 and v2 share a descriptor. Keep the optimized policy until the
+    // private v2 plugin has registered its native executors for this project.
+    const openCodeMask = backendId === 'opencode' && requestedPolicy === 'masked';
+    const negotiateMask = openCodeMask && this.#executionCapabilitySource.tst?.configured === true && Boolean(this.#executionCapabilitySource.batchEdits);
+    const executionPolicy = openCodeMask ? 'optimized' : requestedPolicy;
+    // Masked providers keep their own tools, so Cuppet's TST tool policy text is not injected.
+    const nativeAgentInstructions = ['claude-code', 'antigravity'].includes(backendId) || executionPolicy === 'masked';
     const benchmarkBefore = this.#benchmark ? this.executionSnapshot(options.sessionId) ?? {} : null;
     const benchmarkStartedAt = this.#benchmark ? Date.now() : 0;
     let benchmarkResult = null;
@@ -114,6 +125,8 @@ export class JournaledToolRuntime {
       previewPolicy,
       contextWindow: options.contextWindow,
       executionKernel: this.#executionKernel,
+      executionPolicy,
+      negotiateMask,
       takeSteering: options.takeSteering,
       restoreSteering: options.restoreSteering,
       applySteering: (...args) => { flushActivities(); return options.applySteering?.(...args) ?? []; },
@@ -212,19 +225,21 @@ export class JournaledToolRuntime {
   }
 }
 
-function providerOwnsAgentInstructions(adapter) {
-  let backendId = '';
-  try { backendId = String(adapter?.cuppetManagedRuntime?.()?.backendId ?? '').trim().toLowerCase(); } catch {}
-  return backendId === 'claude-code' || backendId === 'antigravity';
+function providerBackendId(adapter) {
+  try { return String(adapter?.cuppetManagedRuntime?.()?.backendId ?? '').trim().toLowerCase(); } catch { return ''; }
 }
 
 class ToolMutationCapture {
   #steerCurrent = null;
   #restoreSteering;
+  #executionPolicy;
+  #negotiateMask;
   #journal; #sessionId; #getMessageId; #projectRoot; #adapter; #previewPolicy; #contextWindow; #executionKernel; #takeSteering; #applySteering; #pending = new Map(); #calls = new Map(); #lastFinished = null; #failure = null; #onReasoning; #onPreview; #onActivity; #flushActivities;
-  constructor({ journal, sessionId, getMessageId = () => '', projectRoot, adapter, previewPolicy = 'live', contextWindow, executionKernel, takeSteering = () => [], restoreSteering = () => {}, applySteering = () => [], onReasoning = () => {}, onPreview = () => {}, onActivity = () => {}, flushActivities = () => {} }) {
+  constructor({ journal, sessionId, getMessageId = () => '', projectRoot, adapter, previewPolicy = 'live', contextWindow, executionKernel, executionPolicy = undefined, negotiateMask = false, takeSteering = () => [], restoreSteering = () => {}, applySteering = () => [], onReasoning = () => {}, onPreview = () => {}, onActivity = () => {}, flushActivities = () => {} }) {
     this.#journal = journal; this.#sessionId = sessionId; this.#getMessageId = getMessageId; this.#projectRoot = projectRoot; this.#adapter = adapter; this.#previewPolicy = previewPolicy; this.#contextWindow = contextWindow; this.#executionKernel = executionKernel; this.#takeSteering = takeSteering; this.#applySteering = applySteering; this.#onReasoning = onReasoning; this.#onPreview = onPreview; this.#onActivity = onActivity;
     this.#flushActivities = flushActivities;
+    this.#executionPolicy = executionPolicy;
+    this.#negotiateMask = negotiateMask;
     this.#restoreSteering = restoreSteering;
   }
 
@@ -302,11 +317,12 @@ class ToolMutationCapture {
             sessionId: this.#sessionId,
             projectRoot: this.#projectRoot,
             execute: options.executeTool,
+            policy: this.#executionPolicy,
           });
         }
       : undefined;
     const definitions = typeof options?.getTools === 'function' ? options.getTools() : options?.tools;
-    const providerTools = this.#executionKernel.toolsForProvider?.(definitions, { sessionId: this.#sessionId, projectRoot: this.#projectRoot }) ?? definitions;
+    const providerTools = this.#executionKernel.toolsForProvider?.(definitions, { sessionId: this.#sessionId, projectRoot: this.#projectRoot, policy: this.#executionPolicy }) ?? definitions;
     if (Number.isFinite(this.#contextWindow) && this.#contextWindow > 0) {
       const requestText = JSON.stringify({
         messages: messages.map(({ role, content, tool_calls }) => ({ role, content, tool_calls })),
@@ -333,6 +349,7 @@ class ToolMutationCapture {
       response = await this.#adapter.stream(messages, {
         ...options,
         tools: providerTools,
+        ...(this.#negotiateMask && this.#projectRoot ? { activateNativeMask: () => { this.#executionPolicy = 'masked'; } } : {}),
         onDelta: previewDelta,
         onSteeringReady: () => {
           if (!this.#adapter.canSteer?.()) return;
@@ -351,6 +368,9 @@ class ToolMutationCapture {
         ...(executeTool ? { executeTool: async (call) => {
           const result = await executeTool(call);
           if (options?.signal?.aborted) return result;
+          // The OpenCode plugin receives guidance through session.prompt.
+          // Its private TST replies must stay parseable, including edit preimages.
+          if (call.nativeSignal) return result;
           // ACP writes acknowledge success without returning content to the agent.
           if (call.source === 'acp-host' && call.name === 'workspace_write' && result?.success) return result;
           // Managed providers run their tool loop inside stream(). Deliver guidance
@@ -523,7 +543,7 @@ function benchmarkFromEnvironment() {
 function normalizeBenchmark(value) {
   if (!value) return null;
   const source = value && typeof value === 'object' ? value : {};
-  return { policy: source.policy === 'raw-baseline' ? 'raw-baseline' : 'optimized' };
+  return { policy: ['raw-baseline', 'masked'].includes(source.policy) ? source.policy : 'optimized' };
 }
 function providerPreviewPolicy(adapter) {
   try {

@@ -4,10 +4,12 @@ import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { executeOpenCodeNativeTool, OPENCODE_NATIVE_TOOLS } from '../../../opencode-native-mask.mjs';
 import { createCuppetMcpBridgeEndpoint } from './cuppet-mcp-endpoint.mjs';
 
 const MAX_BRIDGE_LINE_BYTES = 4 * 1024 * 1024;
 const MAX_RESULT_BYTES = 128 * 1024;
+const MASKED_TOOLS = new Set(['tst_read', 'tst_explore', 'tst_edit_batch', 'tst_validate', 'cuppet_execute', 'workspace_read', 'workspace_edit', 'workspace_write', 'bash']);
 const SERVER_RELATIVE_PATH = join('src', 'runtime', 'providers', 'transports', 'acp', 'cuppet-mcp-stdio.mjs');
 const SOURCE_SERVER_SCRIPT = fileURLToPath(new URL('./cuppet-mcp-stdio.mjs', import.meta.url));
 
@@ -29,10 +31,17 @@ export class CuppetMcpToolSession {
   #steeringConnections = new Set();
   #steeringRequests = new Map();
   #nextSteeringId = 0;
+  #projectRoot;
+  #maskRequested = false;
+  #maskSocket = null;
+  #nativeSessionId = '';
+  #nativeRequests = new Map();
+  #requestAgentPermission = null;
 
-  constructor({ sessionId, backendId }) {
+  constructor({ sessionId, backendId, projectRoot = null }) {
     this.#sessionId = requiredText(sessionId, 'sessionId');
     this.#backendId = requiredText(backendId, 'backendId');
+    this.#projectRoot = projectRoot;
     // Kiro permission requests identify an MCP server by name. A unique name avoids collisions with user-configured servers.
     this.#serverName = this.#backendId === 'kiro' ? `cuppet-runtime-${randomBytes(8).toString('hex')}` : 'cuppet-runtime';
   }
@@ -53,11 +62,14 @@ export class CuppetMcpToolSession {
     return this;
   }
 
-  setTurn({ tools = [], executeTool, signal = null } = {}) {
+  setTurn({ tools = [], executeTool, signal = null, nativeMasking = false, requestAgentPermission = null } = {}) {
     if (this.#closed) throw new Error('Cuppet MCP tool session is closed.');
+    this.#revokeNativeRequests();
     this.#definitions = normalizeTools(tools);
     this.#executeTool = typeof executeTool === 'function' ? executeTool : null;
     this.#signal = signal ?? null;
+    this.#requestAgentPermission = requestAgentPermission;
+    this.#maskRequested = Boolean(nativeMasking && this.#backendId === 'opencode' && this.#projectRoot && this.#executeTool);
     if (!this.#executeTool) {
       // Retain native input across warm OpenCode turns, while revoking every
       // previous MCP client and its token before another turn can start.
@@ -73,7 +85,10 @@ export class CuppetMcpToolSession {
       command: process.execPath,
       args: [resolveCuppetMcpServerScript()],
       // Host-only metadata, stripped by normalizeMcpServers before ACP delivery.
-      ...(this.#backendId === 'opencode' ? { steering: { endpoint: this.#endpoint, token: this.#steeringToken } } : {}),
+      ...(this.#backendId === 'opencode' ? { steering: {
+        endpoint: this.#endpoint, token: this.#steeringToken,
+        ...(this.#maskRequested ? { nativeTools: OPENCODE_NATIVE_TOOLS, hiddenTools: [...MASKED_TOOLS] } : {}),
+      } } : {}),
       env: [
         { name: 'CUPPET_MCP_BRIDGE_ENDPOINT', value: this.#endpoint },
         { name: 'CUPPET_MCP_BRIDGE_TOKEN', value: this.#token },
@@ -85,37 +100,65 @@ export class CuppetMcpToolSession {
     };
   }
 
+  // Only the host can bind a freshly opened ACP session to this turn. The
+  // authenticated plugin survives warm turns, while its old calls must not.
+  async bindNativeSession(sessionId) {
+    if (!this.#maskRequested || !this.#maskSocket || !this.canSteer() || !text(sessionId)) return false;
+    const name = this.#visibleTools()[0]?.name;
+    if (name) await this.#pluginRequest('native/catalog', { name });
+    this.#nativeSessionId = text(sessionId);
+    return true;
+  }
+
+  #revokeNativeRequests() {
+    this.#nativeSessionId = '';
+    for (const request of this.#nativeRequests.values()) request.abort();
+    this.#nativeRequests.clear();
+  }
+
+  #visibleTools() {
+    return this.#maskRequested && this.#maskSocket
+      ? this.#definitions.filter(tool => !MASKED_TOOLS.has(tool.name))
+      : this.#definitions;
+  }
+
   toolCatalog() {
     if (!this.#server || !this.#executeTool || this.#signal?.aborted) return null;
-    return { serverName: this.#serverName, toolNames: this.#definitions.map((tool) => tool.name) };
+    return { serverName: this.#serverName, toolNames: this.#visibleTools().map((tool) => tool.name) };
   }
 
   permissionToolName(identity) {
     if (identity?.serverName !== this.#serverName || !this.#executeTool || this.#signal?.aborted) return null;
-    return this.#definitions.find(tool => tool.name === identity.toolName)?.name ?? null;
+    return this.#visibleTools().find(tool => tool.name === identity.toolName)?.name ?? null;
   }
 
   canSteer() { return Boolean(this.#steeringSocket && !this.#steeringSocket.destroyed && this.#executeTool && !this.#signal?.aborted); }
 
   steer(params) {
     if (!this.canSteer()) throw new Error('OpenCode native steering is unavailable.');
+    return this.#pluginRequest('session.steer', params);
+  }
+
+  #pluginRequest(method, params) {
     const socket = this.#steeringSocket;
     const id = `steer_${++this.#nextSteeringId}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#steeringRequests.delete(id);
-        reject(new Error('OpenCode did not acknowledge the steering prompt.'));
+        reject(new Error(`OpenCode did not acknowledge ${method}.`));
       }, 15_000);
       this.#steeringRequests.set(id, { socket, resolve, reject, timer });
-      this.#write(socket, { id, method: 'session.steer', params });
+      this.#write(socket, { id, method, params });
     });
   }
 
   async close() {
     if (this.#closed) return;
     this.#closed = true;
+    this.#revokeNativeRequests();
     this.#definitions = [];
     this.#executeTool = null;
+    this.#requestAgentPermission = null;
     this.#signal = null;
     for (const pending of this.#steeringRequests.values()) {
       clearTimeout(pending.timer);
@@ -161,6 +204,10 @@ export class CuppetMcpToolSession {
       this.#connections.delete(socket);
       this.#steeringConnections.delete(socket);
       if (this.#steeringSocket === socket) this.#steeringSocket = null;
+      if (this.#maskSocket === socket) {
+        this.#maskSocket = null;
+        this.#revokeNativeRequests();
+      }
       for (const [id, pending] of this.#steeringRequests) {
         if (pending.socket !== socket) continue;
         clearTimeout(pending.timer);
@@ -187,8 +234,55 @@ export class CuppetMcpToolSession {
     }
 
     if (message?.method === 'steering/register' && isAuthenticated() === 'steering') {
+      this.#revokeNativeRequests();
       this.#steeringSocket = socket;
+      this.#maskSocket = this.#maskRequested && message.params?.nativeMasking === true ? socket : null;
       this.#write(socket, { id, result: { ok: true } });
+      return;
+    }
+    if (socket === this.#maskSocket && message?.method === 'native/cancel') {
+      this.#nativeRequests.get(id)?.abort();
+      return;
+    }
+    if (socket === this.#maskSocket && message?.method === 'native/call') {
+      const { sessionId, tool, args, permission } = record(message.params);
+      if (!this.#nativeSessionId || sessionId !== this.#nativeSessionId || !this.canSteer()
+        || !OPENCODE_NATIVE_TOOLS.includes(tool) || !text(id) || this.#nativeRequests.has(id)) {
+        this.#write(socket, { id, error: { message: 'OpenCode native tool unavailable for this session.' } });
+        return;
+      }
+      const controller = new AbortController();
+      this.#nativeRequests.set(id, controller);
+      const signal = this.#signal ? AbortSignal.any([this.#signal, controller.signal]) : controller.signal;
+      const execute = this.#executeTool;
+      const task = this.#queue.then(async () => {
+        signal.throwIfAborted();
+        if (permission) {
+          const { action, resources } = permission;
+          const kind = action === 'shell' ? 'execute' : action === 'edit' ? 'edit' : 'read';
+          const decision = await this.#requestAgentPermission?.({
+            kind, title: `OpenCode ${action}: ${resources.join(', ')}`, rawInput: args, signal, forcePrompt: true,
+            locations: action === 'read' || action === 'edit' ? resources.map(path => ({ path })) : [],
+          });
+          if (decision !== 'once' && decision !== 'always') throw new Error('OpenCode permission denied.');
+          signal.throwIfAborted();
+        }
+        return executeOpenCodeNativeTool({
+          tool, args: record(args), projectRoot: this.#projectRoot, signal,
+          execute: call => { signal.throwIfAborted(); return execute({ ...call, nativeSignal: signal }); },
+        });
+      });
+      this.#queue = task.catch(() => undefined);
+      try {
+        const result = await task;
+        signal.throwIfAborted();
+        const { success, output, nativeOutput, metadata } = result;
+        this.#write(socket, { id, result: { success: success === true, output: capText(output), nativeOutput, metadata } });
+      } catch (error) {
+        this.#write(socket, { id, error: { message: cleanError(error) } });
+      } finally {
+        if (this.#nativeRequests.get(id) === controller) this.#nativeRequests.delete(id);
+      }
       return;
     }
     const steering = this.#steeringRequests.get(id);
@@ -202,7 +296,7 @@ export class CuppetMcpToolSession {
     }
 
     if (message?.method === 'tools/list' && isAuthenticated() === 'tools') {
-      this.#write(socket, { id, result: { tools: this.#definitions } });
+      this.#write(socket, { id, result: { tools: this.#visibleTools() } });
       return;
     }
     if (message?.method === 'tools/call' && isAuthenticated() === 'tools') {
@@ -217,7 +311,7 @@ export class CuppetMcpToolSession {
 
   async #callTool(params, requestId) {
     const name = text(params?.name);
-    if (!name || !this.#definitions.some((tool) => tool.name === name)) {
+    if (!name || !this.#visibleTools().some((tool) => tool.name === name)) {
       return toolFailure(`Unknown Cuppet tool: ${name || '(missing)'}`);
     }
     if (!this.#executeTool) return toolFailure('Cuppet tool execution is unavailable outside an active turn.');

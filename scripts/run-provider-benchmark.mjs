@@ -20,7 +20,7 @@ const taskId = required(flags['task-id'], '--task-id');
 const prompt = required(flags.prompt, '--prompt');
 const projectPath = resolve(required(flags.project, '--project'));
 const policy = String(flags.policy ?? 'optimized');
-if (!['optimized', 'raw-baseline'].includes(policy)) throw new Error('--policy must be optimized or raw-baseline');
+if (!['optimized', 'raw-baseline', 'masked'].includes(policy)) throw new Error('--policy must be optimized, raw-baseline or masked');
 
 const ownsDataDir = !flags['data-dir'];
 const dataDir = flags['data-dir']

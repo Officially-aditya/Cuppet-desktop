@@ -143,14 +143,16 @@ export class PermissionBroker {
   }
 
   /** @param {import('../shared/runtime-contracts').AuthorizationInput} input @returns {Promise<PermissionOutcome>} */
-  async authorize({ sessionId, action, resources = [], projectRoot = null, description = '', planMode = false, signal, fingerprintKey = '' }) {
+  async authorize({ sessionId, action, resources = [], projectRoot = null, description = '', planMode = false, forcePrompt = false, signal, fingerprintKey = '' }) {
     const normalized = normalizePermissionResources(resources);
     const isFull = Boolean(this.#fullSessions.has(sessionId));
     const immediate = await immediateDecision({ action, resources: normalized, projectRoot, planMode, auto: this.#autoSessions.has(sessionId), fullAccess: isFull });
-    if (immediate.effect === 'allow') return { allowed: true, source: immediate.source };
     if (immediate.effect === 'deny') throw new PermissionDeniedError(immediate.reason, { code: immediate.code });
+    if (immediate.effect === 'allow' && !forcePrompt) return { allowed: true, source: immediate.source };
 
-    const fingerprint = permissionFingerprint(action, normalized, fingerprintKey);
+    // A provider's explicit prompt needs its own approval, even if the same
+    // operation was previously approved through an ordinary tool.
+    const fingerprint = permissionFingerprint(action, normalized, fingerprintKey, forcePrompt);
     if (this.#always.get(sessionId)?.has(fingerprint)) return { allowed: true, source: 'session-exact' };
     if (!this.#interactive) throw new PermissionDeniedError('Permission requires interaction in a non-interactive runtime.', { code: 'interaction_required' });
     if (signal?.aborted) throw abortError();
@@ -162,7 +164,7 @@ export class PermissionBroker {
       resources: normalized,
       description: String(description).slice(0, 500),
       createdAt: Date.now(),
-      autoEligible: Boolean(immediate.autoEligible),
+      autoEligible: !forcePrompt && immediate.effect === 'ask' && immediate.autoEligible,
     };
 
     return new Promise((resolvePromise, reject) => {
@@ -581,8 +583,8 @@ function normalizePermissionResources(resources) {
 }
 // SHA-256 over the whole request, as JSON so resource boundaries are unambiguous. Nothing is truncated:
 // two requests share a fingerprint only if every character matches.
-/** @param {string} action @param {string[]} resources @param {string} [fingerprintKey] */
-function permissionFingerprint(action, resources, fingerprintKey = '') {
-  return createHash('sha256').update(JSON.stringify([action, resources, String(fingerprintKey ?? '')])).digest('hex');
+/** @param {string} action @param {string[]} resources @param {string} fingerprintKey @param {boolean} forcePrompt */
+function permissionFingerprint(action, resources, fingerprintKey, forcePrompt) {
+  return createHash('sha256').update(JSON.stringify([action, resources, String(fingerprintKey ?? ''), forcePrompt])).digest('hex');
 }
 function abortError() { const error = new Error('Generation stopped'); error.name = 'AbortError'; return error; }

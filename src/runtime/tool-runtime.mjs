@@ -80,23 +80,25 @@ export class ToolRuntime {
         }
       } catch {}
     }
-    const conversation = nativeAgentInstructions
+    const injectPolicy = !nativeAgentInstructions;
+    const conversation = !injectPolicy
       ? messages.map((message) => ({ ...message }))
       : injectToolPolicy(messages, Boolean(resolvedProjectRoot), mode, Boolean(delegate));
     let toolSteps = 0;
     let usage = null;
 
     const executeTool = async (call) => {
-      if (signal?.aborted) throw abortError();
+      const toolSignal = call.nativeSignal ?? signal;
+      if (toolSignal?.aborted) throw abortError();
       onToolCall();
       toolSteps += 1;
-      const operation = () => this.#executeCall({ call, sessionId, projectId: resolvedProjectId, projectRoot: resolvedProjectRoot, integrations, mode, signal, getAssistantMessageId, delegate });
+      const operation = () => this.#executeCall({ call, sessionId, projectId: resolvedProjectId, projectRoot: resolvedProjectRoot, integrations, mode, signal: toolSignal, getAssistantMessageId, delegate });
       const result = typeof this.#tst?.runWithProject === 'function'
-        ? await this.#tst.runWithProject({ sessionId, projectId: resolvedProjectId, projectRoot: resolvedProjectRoot, signal }, operation)
+        ? await this.#tst.runWithProject({ sessionId, projectId: resolvedProjectId, projectRoot: resolvedProjectRoot, signal: toolSignal }, operation)
         : await operation();
       if (result.success && result.paths.length) await onPaths(result.paths, result.mutation, result.details ?? null).catch(() => undefined);
       if (result.success && result.validation) await onValidation(result.validation).catch(() => undefined);
-      const backgroundContext = takeBackgroundContext();
+      const backgroundContext = call.nativeSignal ? '' : takeBackgroundContext();
       if (backgroundContext) {
         result.output = `${backgroundContext}\n\n${result.output}`;
         if (result.contentItems?.length) result.contentItems.unshift({ type: 'inputText', text: backgroundContext });
@@ -110,6 +112,7 @@ export class ToolRuntime {
         const response = await adapter.stream(conversation, {
           signal,
           onDelta,
+          ...(injectPolicy ? { toolPolicy: conversation[0].content } : {}),
           tools: this.definitions({ projectRoot: resolvedProjectRoot, integrations, delegation: Boolean(delegate) }),
           getTools: () => this.definitions({ projectRoot: resolvedProjectRoot, integrations, delegation: Boolean(delegate) }),
           projectRoot: resolvedProjectRoot,
@@ -122,7 +125,8 @@ export class ToolRuntime {
               sessionId,
               projectRoot: resolvedProjectRoot,
               planMode: mode === 'plan',
-              signal,
+              signal: request?.signal ?? signal,
+              ...(request?.forcePrompt ? { forcePrompt: true } : {}),
               action: agentPermissionAction(request?.kind, request?.title),
               resources,
               description: String(request?.title || 'Allow local coding agent action').slice(0, 500),
@@ -165,7 +169,7 @@ export class ToolRuntime {
     let permissionSource = 'none';
     try {
       const args = parseArguments(rawArguments);
-      const result = await this.#dispatch({ name: call.name, args, executionId, sessionId, projectId, projectRoot, integrations, mode, signal, delegate, authorize: async (request) => {
+      const result = await this.#dispatch({ name: call.name, native: Boolean(call.nativeSignal), args, executionId, sessionId, projectId, projectRoot, integrations, mode, signal, delegate, authorize: async (request) => {
         const permission = await this.#permissions.authorize({ sessionId, projectRoot, planMode: mode === 'plan', signal, ...request });
         permissionSource = permission.source;
         return permission;
@@ -189,7 +193,7 @@ export class ToolRuntime {
     }
   }
 
-  async #dispatch({ name, args, executionId, sessionId, projectId, projectRoot, integrations, mode, signal, authorize, delegate }) {
+  async #dispatch({ name, native, args, executionId, sessionId, projectId, projectRoot, integrations, mode, signal, authorize, delegate }) {
     if (Array.isArray(integrations) && integrations.includes('mcp') && this.#mcpTools?.has?.(name)) {
       return this.#mcpCall({ name, args, authorize, signal });
     }
@@ -221,7 +225,7 @@ export class ToolRuntime {
       case 'cuppet_plan': return this.#plan(sessionId, args);
       case 'cuppet_memory_search': return this.#memory(sessionId, projectRoot, args);
       case 'question': return this.#question(sessionId, args, signal);
-      case 'tst_explore': return this.#explore(sessionId, projectRoot, args, authorize, signal);
+      case 'tst_explore': return this.#explore(sessionId, projectRoot, args, authorize, signal, native);
       case 'tst_read': return this.#read(projectRoot, args, authorize);
       case 'workspace_read': return this.#rawRead(projectRoot, args, authorize);
       case 'tst_edit_batch': return this.#batchEdit({ sessionId, projectRoot, executionId, args, authorize, signal });
@@ -458,10 +462,13 @@ export class ToolRuntime {
     return { output: `USER QUESTION RESPONSE\n${JSON.stringify({ answers: result.answers })}`, paths: [], mutation: false };
   }
 
-  async #explore(sessionId, projectRoot, args, authorize, signal) {
+  async #explore(sessionId, projectRoot, args, authorize, signal, native) {
     if (!projectRoot) return { output: 'Cuppet workspace graph requires a project-bound chat.', paths: [], mutation: false };
     if (!this.#tst?.configured) return { output: 'Cuppet workspace graph is unavailable because TST is not configured.', paths: [], mutation: false };
     const mode = ['workspace', 'tree', 'search', 'trace'].includes(args.mode) ? args.mode : 'workspace';
+    if (native && mode === 'tree') {
+      await authorize({ action: 'read', resources: [args.prefix || '.'], description: 'List project files' });
+    }
     const searchMode = args.search_mode ?? 'symbol';
     if (!['symbol', 'exact_symbol', 'text'].includes(searchMode)) throw new Error('search_mode must be symbol, exact_symbol, or text');
     const offset = pageOffset(args.offset ?? 0);
@@ -475,7 +482,8 @@ export class ToolRuntime {
       if (snapshot?.indexing_complete !== false && typeof snapshot?.revision === 'string') revision = snapshot.revision;
     } catch (error) { if (error?.name === 'AbortError') throw error; checkTstSignal(signal); }
     const key = stableJson({ revision, cursor: args.cursor ?? null, mode, searchMode, offset, includeTargets, caseSensitive: args.case_sensitive !== false, query: args.query ?? '', prefix: args.prefix ?? '', direction: args.direction ?? 'both', depth: args.depth ?? 2, limit: args.limit ?? null, epoch: this.#workspaceEpoch.get(projectRoot) ?? 0 });
-    const prior = revision ? this.#graphPrior(sessionId, key) : null;
+    // A masked tool needs the actual rows even if the same query ran before.
+    const prior = !native && revision ? this.#graphPrior(sessionId, key) : null;
     if (prior) return { output: `UNTRUSTED CUPPET CODE GRAPH RESULTS\nThe identical ${mode} result was already returned earlier in this session (result #${prior.id}).\nUse that result or narrow/change the query for new navigation detail.`, paths: prior.paths, mutation: false };
 
     let result;
@@ -552,8 +560,14 @@ export class ToolRuntime {
       if (targetBlock) rendered.output = `${rendered.output}\n\n${targetBlock}`;
     }
     checkTstSignal(signal);
-    if (revision) this.#graphRemember(sessionId, key, rendered.paths);
-    return { output: rendered.output, paths: rendered.paths, mutation: false };
+    if (revision && !native) this.#graphRemember(sessionId, key, rendered.paths);
+    // Preserve original paths, indentation and punctuation for native adapters.
+    // The compact graph preview is intended only for model-facing TST calls.
+    const details = native ? { page: {
+      entries: mode === 'tree' ? array(result.paths).map(path => ({ path })) : array(result.matches),
+      next: result.next_offset ?? null, cursor: result.next_cursor, truncated: Boolean(result.truncated),
+    } } : null;
+    return { output: rendered.output, paths: rendered.paths, mutation: false, details };
   }
 
   async #editTargetBlock(result, signal) {

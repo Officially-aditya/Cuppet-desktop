@@ -32,7 +32,7 @@ export class ProviderRuntimeManager {
       projectRoot,
     }));
     this.#codexRuntimeFactory = codexRuntimeFactory ?? (({ configuration }) => new CodexSessionRuntime({ configuration }));
-    this.#toolSessionFactory = toolSessionFactory ?? (({ sessionId, backendId }) => new CuppetMcpToolSession({ sessionId, backendId }));
+    this.#toolSessionFactory = toolSessionFactory ?? (options => new CuppetMcpToolSession(options));
     this.#usageRecorder = usageRecorder;
     this.#conversationBridge = conversationBridge;
     this.#idleMs = positiveMs(idleMs, DEFAULT_IDLE_MS);
@@ -237,7 +237,9 @@ export class ProviderRuntimeManager {
   conversationSnapshot(sessionId) { return this.#conversationBridge.snapshot?.(sessionId) ?? null; }
 
   async #runAcp({ sessionId, backendId, descriptor, providerConfig, projectRoot, messages, options }) {
-    const fingerprint = acpRuntimeFingerprint({ backendId, descriptor, configuration: providerConfig, projectRoot });
+    const nativeMasking = backendId === 'opencode' && typeof options.activateNativeMask === 'function';
+    const fingerprint = acpRuntimeFingerprint({ backendId, descriptor, configuration: providerConfig, projectRoot })
+      + (nativeMasking ? ':native' : '');
     const selection = acpSessionSelection(providerConfig);
     const { group, staleGroup } = this.#claimConversationGroup(sessionId, projectRoot);
 
@@ -303,10 +305,15 @@ export class ProviderRuntimeManager {
         } else {
           toolSession = entry.activeToolSession;
         }
-        toolSession.setTurn({ tools: options.tools, executeTool: async (call) => {
+        const externalRequest = handler => async (request) => {
           const finish = entry.runtime.beginExternalToolRequest?.() ?? (() => {});
-          try { return await options.executeTool(call); } finally { finish(); }
-        }, signal: options.signal });
+          try { return await handler(request); } finally { finish(); }
+        };
+        toolSession.setTurn({
+          tools: options.tools, nativeMasking, signal: options.signal,
+          executeTool: externalRequest(options.executeTool),
+          requestAgentPermission: options.requestAgentPermission && externalRequest(options.requestAgentPermission),
+        });
         if (options.signal?.addEventListener) {
           abortToolSession = () => {
             void Promise.resolve(toolSession?.close?.()).catch(() => undefined);
@@ -329,7 +336,16 @@ export class ProviderRuntimeManager {
         await entry.runtime.newSession(sessionOptions);
       }
       entry.selection = selection;
-      const result = await entry.runtime.runTurn({ messages: bridgePlan.messages }, {
+      let turnMessages = bridgePlan.messages;
+      if (nativeMasking && await toolSession?.bindNativeSession?.(entry.runtime.snapshot().sessionId)) {
+        options.activateNativeMask();
+        // Only drop the exact policy the runtime just supplied. User and
+        // application messages, including other system prompts, stay intact.
+        if (options.toolPolicy && turnMessages[0]?.role === 'system' && turnMessages[0].content === options.toolPolicy) {
+          turnMessages = turnMessages.slice(1);
+        }
+      }
+      const result = await entry.runtime.runTurn({ messages: turnMessages }, {
         signal: options.signal,
         executeTool: options.executeTool,
         requestAgentPermission: options.requestAgentPermission,
