@@ -126,7 +126,7 @@ A fresh checkout does not contain all runtime resources bundled with release bui
 
 - **TST code context and memory:** follow [managed TST setup](docs/f1-managed-tst-runtime.md). Developers can supply a compatible daemon through `CUPPET_TST_BIN`, or an external connection through both `CUPPET_TST_SOCKET` and `CUPPET_TST_TOKEN`.
 - **Codex:** run `npm run e2:stage-codex` to stage the official app-server package. See the [staging script](scripts/stage-codex-app-server.mjs) for supported platforms and options.
-- **Browser integration:** run `npm run browsercontrol:stage -- --source=<browserControl-checkout>` with a built browserControl checkout. See the [staging script](scripts/stage-browsercontrol-runtime.mjs).
+- **Browser integration:** run `npm run browsercontrol:stage -- --source=<browserControl-checkout>` with a clean, built checkout at the revision pinned in [browsercontrol-source-pin.mjs](scripts/browsercontrol-source-pin.mjs). See the [staging script](scripts/stage-browsercontrol-runtime.mjs).
 
 On Linux, command sandboxing requires `bubblewrap`, and saving API keys requires an available secure credential backend. Native managed TST is not currently bundled for Windows.
 

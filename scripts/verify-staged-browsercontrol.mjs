@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { BrowserControlManager } from '../src/runtime/browser-control-manager.mjs';
+import { hasHardcodedLocalWrite } from './browsercontrol-path-guard.mjs';
+import { BROWSERCONTROL_SOURCE_REVISION } from './browsercontrol-source-pin.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const staged = join(root, 'vendor', 'browsercontrol');
@@ -18,11 +20,20 @@ assert.equal(manifest.vendor, 'Officially-aditya');
 assert.equal(manifest.product, 'browserControl');
 assert.equal(manifest.package, 'chrome-computer-use');
 assert.equal(manifest.version, pkg.version);
+assert.equal(manifest.sourceRevision, BROWSERCONTROL_SOURCE_REVISION);
 assert.equal(manifest.entry, 'dist/local/runtime.js');
 assert.equal(manifest.bundled, true);
 assert.equal(manifest.localPort, 8765);
 assert.doesNotMatch(runtimeSource, /^\s*import\s+.*?from\s+["']@modelcontextprotocol\//m, 'bundled browserControl still imports MCP packages externally');
 assert.doesNotMatch(runtimeSource, /^\s*import\s+.*?from\s+["']ws["']/m, 'bundled browserControl still imports ws externally');
+assert.doesNotMatch(runtimeSource, /current_view\.jpg|E:\/aditya\/Survey/i, 'bundled browserControl contains the old device-specific screenshot path');
+
+// Never ship a fixed local path. browserControl previously saved screenshots
+// to a developer-specific path such as E:/<name>/Survey/current_view.jpg.
+assert.deepEqual((await readdir(staged)).filter((entry) => entry !== '.gitkeep').sort(), ['browsercontrol-package.json', 'dist', 'package.json']);
+assert.deepEqual(await readdir(join(staged, 'dist')), ['local']);
+assert.deepEqual(await readdir(join(staged, 'dist', 'local')), ['runtime.js']);
+assert.equal(hasHardcodedLocalWrite(runtimeSource), false, 'staged browserControl writes to a hardcoded local path');
 
 await new Promise((resolvePromise, reject) => {
   const child = spawn(process.execPath, ['--check', runtime], { stdio: ['ignore', 'ignore', 'pipe'] });

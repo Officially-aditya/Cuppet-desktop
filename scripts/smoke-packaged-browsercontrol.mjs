@@ -3,6 +3,8 @@ import { access, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserControlManager } from '../src/runtime/browser-control-manager.mjs';
+import { hasHardcodedLocalWrite } from './browsercontrol-path-guard.mjs';
+import { BROWSERCONTROL_SOURCE_REVISION } from './browsercontrol-source-pin.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const executable = resolve(process.argv[2] || defaultExecutable(root));
@@ -12,9 +14,12 @@ const manifestPath = join(resources, 'browsercontrol', 'browsercontrol-package.j
 
 await access(executable);
 await access(runtime);
+const runtimeSource = await readFile(runtime, 'utf8');
+assert.equal(hasHardcodedLocalWrite(runtimeSource), false, 'packaged browserControl writes to a hardcoded local path');
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 assert.equal(manifest.vendor, 'Officially-aditya');
 assert.equal(manifest.product, 'browserControl');
+assert.equal(manifest.sourceRevision, BROWSERCONTROL_SOURCE_REVISION);
 assert.equal(manifest.entry, 'dist/local/runtime.js');
 assert.equal(manifest.localPort, 8765);
 
