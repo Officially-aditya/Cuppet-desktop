@@ -68,7 +68,22 @@
   color: var(--muted);
   font-weight: 400;
 }
+.composer-submit-controls .model-picker-effort {
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Keep room for the model name. The button title still includes the effort. */
+@container (width < 240px) {
+  .composer-submit-controls .model-picker-effort { display: none; }
+}
 .react-sidebar { width: var(--sidebar-width); min-width: var(--sidebar-width); }
+@media (width > 860px) {
+  .cuppet-shell-header .workspace-panel-open .react-sidebar {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
 .message.assistant .message-content.markdown-rendered .md-code-block pre {
   background: transparent;
   border: 0;

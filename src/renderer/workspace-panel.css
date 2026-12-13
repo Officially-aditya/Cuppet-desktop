@@ -3,7 +3,9 @@
    falls back to a flex item at the end of .react-app. */
 
 .cuppet-shell-header .react-app.workspace-panel-open {
-  grid-template-columns: auto minmax(0,1fr) auto;
+  /* Match the chat space reserved by workspacePanelReservedWidth (560 - 286 or 316 - 42).
+     A widened project sidebar can use the remaining room without squeezing out chat. */
+  grid-template-columns: minmax(0, auto) minmax(274px, 1fr) auto;
 }
 
 /* Let the titlebar's workspace area span the chat and panel columns. */

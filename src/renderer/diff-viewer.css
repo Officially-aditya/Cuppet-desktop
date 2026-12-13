@@ -648,7 +648,14 @@
 .turn-diff-info {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: 10px;
+}
+
+.turn-diff-summary {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .turn-diff-icon {

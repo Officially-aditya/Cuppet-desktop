@@ -266,6 +266,7 @@
 
 .queued-turn-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 8px 12px;
@@ -281,13 +282,15 @@
 
 .queued-turn-copy {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 180px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
 
 .queued-turn-title {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: 11.5px;
@@ -326,6 +329,7 @@
 
 .queued-turn-actions {
   flex: 0 0 auto;
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -396,6 +400,7 @@
 
 .question-inline-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -446,6 +451,7 @@
 
 .question-inline-steps {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
 }
@@ -516,6 +522,7 @@
 
 .question-inline-option {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: 7px;
   padding: 6px 12px;
@@ -568,6 +575,7 @@
 
 .question-inline-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -582,6 +590,7 @@
 
 .question-inline-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-left: auto;

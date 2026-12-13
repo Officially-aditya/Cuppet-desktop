@@ -16,26 +16,11 @@ import { isProjectFileTarget, openChatLink } from './project-links';
 import { CUPPET_LOGO_URL } from './brand';
 import { AttachmentImage } from './AttachmentImage';
 import { ToolScreenshots } from './ToolScreenshots';
-import { collectToolScreenshots } from './tool-screenshots';
-import { formatWorkedDuration, orderedTranscriptItems, type ContextCompaction, type TranscriptItem, type TranscriptReasoning, type TranscriptState, type TranscriptStatus } from './chat-transcript';
+import { collectToolScreenshots, type ScreenshotGroup } from './tool-screenshots';
+import { formatWorkedDuration, orderedTranscriptItems, type ContextCompaction, type TranscriptItem as TraceItem, type TranscriptState, type TranscriptTool as TraceTool } from './chat-transcript';
 import { classifyTool, compactActivityText, groupTrace, humanToolLabel, parseToolArguments, summarizeTrace, toolActivityLabel, toolCommand, toolExploreFocus, toolLineRange, toolTargets, workGroupTiming, type WorkGroup } from './trace-summary';
 import { readTraceOpen, workWords, writeTraceOpen } from './trace-presentation';
 
-type TraceReasoning = TranscriptReasoning;
-type TraceStatus = TranscriptStatus;
-type TraceTool = {
-  id: string;
-  type: 'tool';
-  status: 'running' | 'complete' | 'error';
-  tool: string;
-  argumentsJson: string;
-  label?: string;
-  details?: string;
-  sequence: number;
-  executionId?: string;
-  imageCount?: number;
-};
-type TraceItem = TraceReasoning | TraceTool | TraceStatus;
 const MAX_VISIBLE_USER_LINES = 10;
 const IMMEDIATE_HISTORY_ITEMS = 5;
 const EMPTY_TRACE: TraceItem[] = [];
@@ -181,7 +166,7 @@ export function ChatTranscript({ ref, session, loading = false, project, running
 
 const TranscriptMessage = memo(function TranscriptMessage({ message, items, compaction, deferred, onInspectDiff, onOpenLightbox, onContinue, continueDisabled, projectId }: {
   message: Session['messages'][number];
-  items?: TranscriptItem[];
+  items?: TraceItem[];
   compaction?: ContextCompaction;
   deferred: boolean;
   onInspectDiff: Props['onInspectDiff'];
@@ -234,7 +219,7 @@ function MessageView({
 }: {
   message: Session['messages'][number];
   trace?: TraceItem[];
-  items?: TranscriptItem[];
+  items?: TraceItem[];
   compaction?: ContextCompaction;
   live?: boolean;
   pendingLabel?: string;
@@ -295,6 +280,7 @@ function MessageView({
 
   const { files: editedFiles, rawDiff } = useMemo(() => assistant ? collectTurnDiff(diffTrace) : EMPTY_TURN_DIFF, [assistant, diffTrace]);
   const screenshots = useMemo(() => assistant ? collectToolScreenshots(trace) : null, [assistant, trace]);
+  const screenshotLabel = screenshots?.total ? `${screenshots.total} screenshot${screenshots.total === 1 ? '' : 's'}` : '';
 
   const finishedAt = useMemo(() => {
     if (!canCopy) return null;
@@ -323,16 +309,19 @@ function MessageView({
       <div className="message-role">
         {hasTrace ? <button type="button" className={`message-cuppet-toggle${traceOpen ? ' open' : ''}`}
           aria-expanded={traceOpen} aria-controls={traceOpen ? `trace-${message.id}` : undefined}
-          aria-label={`${traceOpen ? 'Hide' : 'Show'} Cuppet activity${workedDurationText ? ` (${workedDurationText})` : ''}`}
+          aria-label={`${traceOpen ? 'Hide' : 'Show'} Cuppet activity${workedDurationText ? ` (${workedDurationText})` : ''}${screenshotLabel ? `, ${screenshotLabel}` : ''}`}
           onClick={toggleTrace}>
           <span>Cuppet</span>
           {workedDurationText && <span className="message-worked-time">({workedDurationText})</span>}
+          {!traceOpen && screenshotLabel && <span className="message-worked-time">· {screenshotLabel}</span>}
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m5 6 3 3 3-3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button> : assistant ? 'Cuppet' : 'You'}
         {!traceOpen && traceSummary.failed > 0 && <span className="trace-failure-count">{traceSummary.failed} failed</span>}
         {pendingLabel && <span className="message-pending-label" role="status">{pendingLabel}</span>}
       </div>
-      {hasTrace && traceOpen && <TraceView trace={trace} messageId={message.id} live={live} startedAt={startedAtRef.current} completedAt={Number(message.updatedAt) || completedAt} onInspectDiff={onInspectDiff} projectId={projectId} />}
+      {hasTrace && traceOpen && <TraceView trace={trace} messageId={message.id} sessionId={message.sessionId}
+        screenshots={screenshots?.groups} onOpenLightbox={onOpenLightbox} live={live} startedAt={startedAtRef.current}
+        completedAt={Number(message.updatedAt) || completedAt} onInspectDiff={onInspectDiff} projectId={projectId} />}
       {compaction && (live || !compaction.pending) && (
         <div className="message-trace-reasoning" role="status">{compaction.text}</div>
       )}
@@ -391,9 +380,6 @@ function MessageView({
           )}
         </div>
       )}
-      {screenshots && screenshots.shots.length > 0 && (
-        <ToolScreenshots sessionId={message.sessionId} shots={screenshots.shots} total={screenshots.total} onOpenLightbox={onOpenLightbox} />
-      )}
       {live && <div className="message-run-status"><WorkDuration id={message.id} active startedAt={startedAtRef.current} /></div>}
       {editedFiles.length > 0 && (
         <div
@@ -414,7 +400,7 @@ function MessageView({
             <svg className="turn-diff-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M5.5 4 2 8l3.5 4M10.5 4l3.5 4-3.5 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div>
+            <div className="turn-diff-summary" title={editedFiles.slice(0, 3).map(file => file.path).join('\n')}>
               <span className="turn-diff-label">
                 {editedFiles.length} {editedFiles.length === 1 ? 'file' : 'files'} modified
               </span>
@@ -605,9 +591,20 @@ function WorkDuration({ id, active, startedAt, completedAt, thinking = false }: 
   return <span className="work-duration" data-active={active}>{label}{start !== undefined && end != null ? ` for ${formatWorkedDuration(Math.max(0, end - start))}` : ''}</span>;
 }
 
-function TraceView({ trace, messageId, live = false, startedAt, completedAt, onInspectDiff, projectId = null }: { trace: TraceItem[]; messageId: string; live?: boolean; startedAt?: number; completedAt?: number | null; onInspectDiff?: (files: DiffFile[], rawDiff?: string) => void; projectId?: string | null }) {
-  const groups = useMemo(() => groupTrace(trace), [trace]);
-  const latest = [...groups].reverse().find((item) => item.type !== 'status');
+function TraceView({ trace, messageId, sessionId, screenshots, onOpenLightbox, live = false, startedAt, completedAt, onInspectDiff, projectId = null }: {
+  trace: TraceItem[];
+  messageId: string;
+  sessionId: string;
+  screenshots?: ScreenshotGroup[];
+  onOpenLightbox?: Props['onOpenLightbox'];
+  live?: boolean;
+  startedAt?: number;
+  completedAt?: number | null;
+  onInspectDiff?: Props['onInspectDiff'];
+  projectId?: string | null;
+}) {
+  const groups = useMemo(() => groupTrace(trace, screenshots), [trace, screenshots]);
+  const latest = [...groups].reverse().find((item) => item.type !== 'status' && item.type !== 'screenshots');
   return (
     <div id={`trace-${messageId}`} className="message-trace thread-activity" aria-label="Cuppet activity">
       {groups.map((item, index) => item.type === 'reasoning' ? (
@@ -615,6 +612,8 @@ function TraceView({ trace, messageId, live = false, startedAt, completedAt, onI
           streaming={live && !item.completedAt} projectId={projectId} />
       ) : item.type === 'status' ? (
         <div key={item.id} className="message-trace-reasoning" role="status">{item.text}</div>
+      ) : item.type === 'screenshots' ? (
+        <ToolScreenshots key={item.id} sessionId={sessionId} shots={item.shots} omitted={item.omitted} onOpenLightbox={onOpenLightbox} />
       ) : (
         <WorkTraceRow key={item.id} group={item} contentId={`work-${messageId}-${item.id}`} live={live && item === latest}
           {...workGroupTiming(item, groups[index + 1], startedAt, completedAt)} onInspectDiff={onInspectDiff} projectId={projectId} />
@@ -886,7 +885,7 @@ function ToolIcon({ tool }: { tool: string }) {
   );
 }
 
-function traceForItems(items: TranscriptItem[]): TraceItem[] {
+function traceForItems(items: TraceItem[]): TraceItem[] {
   // Preserve item identity so unchanged tool rows keep their state and skip parsing.
   return orderedTranscriptItems(items);
 }
@@ -927,4 +926,3 @@ function statusLabel(status: string) {
   if (status === 'error') return 'Generation failed';
   return status;
 }
-

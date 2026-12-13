@@ -164,9 +164,10 @@ test('transcript tool items carry the execution id and screenshot count', () => 
   const [item] = state.m1.items;
   assert.equal(item.executionId, 'x1');
   assert.equal(item.imageCount, 2);
-  const { shots, total } = collectToolScreenshots(state.m1.items);
+  const { groups, total } = collectToolScreenshots(state.m1.items);
   assert.equal(total, 2);
-  assert.deepEqual(shots.map((shot) => shot.key), ['x1:0', 'x1:1']);
+  assert.equal(groups[0].sequence, 2);
+  assert.deepEqual(groups[0].shots.map((shot) => shot.key), ['x1:0', 'x1:1']);
 });
 
 test('a turn shows its latest screenshots from completed calls only', () => {
@@ -178,7 +179,9 @@ test('a turn shows its latest screenshots from completed calls only', () => {
     ...Array.from({ length: 5 }, (_, call) => ({ type: 'tool', status: 'complete', tool: 'browser_observe', executionId: `x${call}`, imageCount: 3 })),
     { type: 'reasoning', text: 'thinking' },
   ];
-  const { shots, total } = collectToolScreenshots(items);
+  const { groups, total } = collectToolScreenshots(items.map((item, sequence) => ({ ...item, sequence })));
+  const shots = groups.flatMap(group => group.shots);
+  assert.deepEqual(groups.map(group => group.omitted), [3, 0, 0, 0]);
   assert.equal(total, 15);
   assert.equal(shots.length, MAX_TURN_SCREENSHOTS);
   assert.equal(shots[0].key, 'x1:0');
@@ -188,24 +191,98 @@ test('a turn shows its latest screenshots from completed calls only', () => {
   assert.equal(screenshotCaption(''), 'Screenshot');
 });
 
-test('the screenshot card says which browser took the screenshots', () => {
+test('inline screenshots retain the Chrome source and action without a gallery card', () => {
   const shots = [{ key: 'x1:0', executionId: 'x1', index: 0, tool: 'browser_observe' }];
-  const html = renderToStaticMarkup(React.createElement(ToolScreenshots, { sessionId: 's1', shots, total: 3 }));
+  const html = renderToStaticMarkup(React.createElement(ToolScreenshots, { sessionId: 's1', shots, omitted: 2 }));
   assert.match(html, /Screenshots from your Chrome/);
   assert.match(html, /via browserControl/);
   assert.match(html, /aria-label="View observe screenshot from your Chrome"/);
   assert.match(html, /Loading screenshot/);
-  assert.match(html, /Showing the latest 1 of 3 screenshots/);
-  assert.doesNotMatch(html, /tool-screenshots-toggle/);
+  assert.match(html, /2 earlier screenshots omitted/);
+  assert.doesNotMatch(html, /<section|<figcaption|tool-screenshots-header|tool-screenshots-toggle/);
 
   const multi = [
     { key: 'x1:0', executionId: 'x1', index: 0, tool: 'browser_observe' },
     { key: 'x2:0', executionId: 'x2', index: 0, tool: 'browser_observe' },
     { key: 'x3:0', executionId: 'x3', index: 0, tool: 'browser_observe' },
   ];
-  const multiHtml = renderToStaticMarkup(React.createElement(ToolScreenshots, { sessionId: 's1', shots: multi, total: 3 }));
-  assert.match(multiHtml, /tool-screenshots-toggle/);
-  assert.match(multiHtml, />Hide \(3\)</);
+  const multiHtml = renderToStaticMarkup(React.createElement(ToolScreenshots, { sessionId: 's1', shots: multi, omitted: 0 }));
+  assert.equal(multiHtml.match(/<button/g).length, 3);
+  assert.doesNotMatch(multiHtml, /omitted|tool-screenshots-toggle/);
 
-  assert.equal(renderToStaticMarkup(React.createElement(ToolScreenshots, { sessionId: 's1', shots: [], total: 0 })), '');
+  assert.equal(renderToStaticMarkup(React.createElement(ToolScreenshots, { sessionId: 's1', shots: [], omitted: 0 })), '');
+});
+
+test('parallel captures stay at their completion events between updates, including after reload', () => {
+  const { hydrateTranscript, mergeTranscriptState } = loadModule(source('chat-transcript.ts'));
+  const { groupTrace } = loadModule(source('trace-summary.ts'));
+  const open = executionId => ({ type: 'activity.tool.opened', executionId, tool: 'browser_observe' });
+  const close = executionId => ({ ...open(executionId), type: 'activity.tool.closed', status: 'success', imageCount: 1 });
+  const comment = text => ({ type: 'activity.reasoning.delta', kind: 'commentary', text });
+  const events = [open('a'), open('b'), comment('before'), close('b'), comment('between'), close('a'), comment('after')]
+    .map((activity, sequence) => ({ type: 'runtime.activity', messageId: 'm', activity, sequence,
+      source: activity.kind ? 'provider' : 'execution', createdAt: sequence + 1 }));
+  const live = events.reduce(reduceTranscriptEvent, {});
+  const durable = hydrateTranscript(events.toReversed());
+  for (const state of [live, durable, mergeTranscriptState(live, durable)]) {
+    const trace = state.m.items;
+    assert.deepEqual(trace.filter(item => item.type === 'tool').map(item => [item.executionId, item.sequence, item.imageSequence]),
+      [['a', 0, 5], ['b', 1, 3]]);
+    const groups = groupTrace(trace, collectToolScreenshots(trace).groups);
+    assert.deepEqual(groups.map(group => group.type === 'screenshots' ? group.shots[0].key : group.text ?? group.type),
+      ['work-group', 'before', 'b:0', 'between', 'a:0', 'after']);
+  }
+});
+
+test('overlapping provider calls keep their own screenshots when the execution order differs', () => {
+  const event = (source, phase, callId, executionId) => ({
+    type: 'runtime.activity', source, messageId: 'm',
+    activity: {
+      type: 'activity.tool.' + phase, tool: 'browser_observe', callId, executionId,
+      ...(phase === 'closed' ? { status: 'success', imageCount: executionId ? 1 : undefined } : {}),
+    },
+  });
+  const events = [
+    event('provider', 'opened', 'one'), event('provider', 'opened', 'two'),
+    event('execution', 'opened', 'two', 'second'), event('execution', 'opened', 'one', 'first'),
+    event('execution', 'closed', 'two', 'second'), event('provider', 'closed', 'two'),
+    event('execution', 'closed', 'one', 'first'), event('provider', 'closed', 'one'),
+  ];
+  // Without explicit sequence numbers the reducer still has to retain arrival order.
+  const { m: { items } } = events.reduce(reduceTranscriptEvent, {});
+  assert.deepEqual(items.map(item => [item.id, item.executionId]), [['one', 'first'], ['two', 'second']]);
+  const { groups } = collectToolScreenshots(items);
+  assert.deepEqual(groups.map(group => group.shots[0].key), ['second:0', 'first:0']);
+  assert.ok(groups[0].sequence < groups[1].sequence);
+});
+
+test('a live result that arrived mid-call is shown once when earlier activity loads', () => {
+  const { hydrateTranscript, mergeTranscriptState } = loadModule(source('chat-transcript.ts'));
+  const open = { type: 'runtime.activity', messageId: 'm', source: 'provider', sequence: 1,
+    activity: { type: 'activity.tool.opened', tool: 'browser_observe', callId: 'provider-id' } };
+  const result = { ...open, source: 'execution', sequence: 2, activity: { ...open.activity,
+    type: 'activity.tool.closed', executionId: 'exec', status: 'success', imageCount: 1 } };
+  const live = reduceTranscriptEvent({}, result);
+  const history = hydrateTranscript([open, result]);
+  const merged = mergeTranscriptState(live, history).m.items;
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].sequence, 1);
+  const { total, groups } = collectToolScreenshots(merged);
+  assert.equal(total, 1);
+  assert.equal(groups[0].sequence, 2);
+});
+
+test('the turn limit trims the oldest result first and keeps the original attachment indexes', () => {
+  const call = (executionId, sequence, imageSequence, imageCount) => ({
+    type: 'tool', tool: 'browser_observe', status: 'complete', executionId, sequence, imageSequence, imageCount,
+  });
+  const { groups, total } = collectToolScreenshots([
+    call('later', 1, 5, 8), call('earlier', 2, 3, 9),
+    call('invalid', 6, 7, 1.5), call('negative', 8, 9, -1),
+  ]);
+  assert.equal(total, 16);
+  assert.deepEqual(groups.map(group => [group.sequence, group.omitted]), [[3, 4], [5, 0]]);
+  assert.deepEqual(groups[0].shots.map(shot => shot.key), ['earlier:4', 'earlier:5', 'earlier:6', 'earlier:7']);
+  assert.equal(groups[1].shots.length, 8);
+  assert.equal(groups[1].shots[0].key, 'later:0');
 });

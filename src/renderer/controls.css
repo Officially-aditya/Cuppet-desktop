@@ -368,6 +368,20 @@ input[type="checkbox"]:disabled,input[type="radio"]:disabled {
   flex: 0 0 auto;
 }
 
+.composer-submit-controls .model-picker {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.composer-submit-controls .model-picker-trigger {
+  max-width: min(190px, 100%);
+}
+
+.composer-submit-controls .model-picker-menu {
+  /* The menu ends just before the send button and its gap. */
+  max-width: calc(100cqw - 42px);
+}
+
 .model-picker-trigger {
   max-width: 190px;
   height: 30px;

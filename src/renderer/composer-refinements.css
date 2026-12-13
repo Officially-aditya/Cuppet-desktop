@@ -80,6 +80,8 @@
 
 .message-cuppet-toggle {
   display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   margin: -3px 0;
@@ -131,6 +133,7 @@
   max-width: none;
   margin: 1px 0 3px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   padding: 0;
   color: var(--muted);

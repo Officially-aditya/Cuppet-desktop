@@ -21,23 +21,39 @@
   flex: 1;
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0,1fr) auto;
 }
 
 .react-messages {
   min-height: 0;
+  overflow-wrap: anywhere;
 }
 
 .react-composer-wrap {
   position: relative;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 84px);
+}
+
+/* Long prompts and queues can scroll without moving the input and its actions offscreen. */
+.react-composer-wrap > :is(.question-messages-container, .queued-messages-container, .permission-inline) {
+  overflow-y: auto;
 }
 
 .react-composer {
   position: relative;
+  container-type: inline-size;
+  flex-shrink: 0;
+  width: 100%;
 }
 
 .react-composer-actions {
   min-height: 36px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
 }
 
 .react-command-palette {
@@ -388,11 +404,12 @@
 
 .composer-attachments {
   display: flex;
+  flex: 1 1 160px;
   align-items: center;
   gap: 4px;
   overflow-x: auto;
   overflow-y: hidden;
-  max-width: calc(100% - 240px);
+  max-width: 100%;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
@@ -405,7 +422,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  max-width: 160px;
+  max-width: min(160px, 100%);
   padding: 3px 5px 3px 6px;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -427,6 +444,7 @@
   place-items: center;
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -464,9 +482,16 @@
   height: 18px;
 }
 
-.composer-actions-spacer {
-  flex: 1 1 auto;
-  min-width: 8px;
+.composer-submit-controls {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.composer-submit-controls .send-button {
+  flex-shrink: 0;
 }
 
 /* Dense desktop sidebar: compact single-line rows closer to coding-agent UIs. */
@@ -879,6 +904,7 @@
 
 .message-image-thumb-btn {
   display: block;
+  max-width: min(282px, 100%);
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -896,7 +922,7 @@
 
 .message-image-thumb-btn img {
   display: block;
-  max-width: 280px;
+  max-width: 100%;
   max-height: 200px;
   width: auto;
   height: auto;
@@ -904,71 +930,52 @@
   border-radius: 9px;
 }
 
-/* Screenshots the agent took in the user's Chrome through browserControl. */
+/* One browser result, inline with activity. Only the thumbnails take up space. */
 .tool-screenshots {
-  margin: 10px 0;
-  padding: 8px 12px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
-.tool-screenshots-header {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.tool-screenshots-toggle {
-  margin-left: auto;
-  height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.tool-screenshots-toggle:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.tool-screenshots-title {
-  font-weight: 600;
-  color: var(--text);
-}
-
-.tool-screenshots-source,
-.tool-screenshots-note,
-.tool-screenshot-caption {
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.tool-screenshots-gallery {
-  margin-top: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-self: start;
+  max-width: 100%;
+  gap: 6px;
 }
 
 .tool-screenshot {
-  margin: 0;
+  max-width: min(112px, 100%);
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: zoom-in;
 }
 
-.tool-screenshot .message-image-thumb-btn img {
+.tool-screenshot img {
+  display: block;
   max-width: 100%;
-  max-height: 240px;
-  object-fit: contain;
+  max-height: 72px;
+  border-radius: inherit;
 }
 
-.tool-screenshot-caption {
-  margin-top: 4px;
+.tool-screenshot span {
+  display: grid;
+  place-items: center;
+  width: 112px;
+  max-width: 100%;
+  min-height: 64px;
+  border-radius: inherit;
+  background: var(--surface-hover);
+  cursor: pointer;
+}
+
+.tool-screenshot:hover,
+.tool-screenshot:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .tool-screenshots-note {
-  margin-top: 6px;
+  flex-basis: 100%;
 }
 
 .md-image-wrap {
@@ -1120,6 +1127,7 @@
 
 .queued-turn-thumbs {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }

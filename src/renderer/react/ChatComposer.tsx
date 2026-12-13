@@ -516,22 +516,23 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
                 ))}
               </div>
             )}
-            <div className="composer-actions-spacer" aria-hidden="true" />
-            <PlatformPicker disabled={running || loading} onBusyChange={setSwitchingPlatform} />
-            <ModelPicker disabled={running || switchingPlatform} />
-            {running ? (
-              <button type="button" className="send-button composer-pause-button" aria-label="Pause" title="Pause" onClick={() => void onStop()}>
-                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path d="M7.25 6v8M12.75 6v8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-                </svg>
-              </button>
-            ) : (
-              <button type="submit" className="send-button" aria-label="Send" title="Send" disabled={loading || switchingPlatform || readingAttachments || (!value.trim() && !attachments.length)}>
-                <svg className="send-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path d="M10 15V5M6.5 8.5 10 5l3.5 3.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </button>
-            )}
+            <div className="composer-submit-controls">
+              <PlatformPicker disabled={running || loading} onBusyChange={setSwitchingPlatform} />
+              <ModelPicker disabled={running || switchingPlatform} />
+              {running ? (
+                <button type="button" className="send-button composer-pause-button" aria-label="Pause" title="Pause" onClick={() => void onStop()}>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M7.25 6v8M12.75 6v8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+                  </svg>
+                </button>
+              ) : (
+                <button type="submit" className="send-button" aria-label="Send" title="Send" disabled={loading || switchingPlatform || readingAttachments || (!value.trim() && !attachments.length)}>
+                  <svg className="send-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M10 15V5M6.5 8.5 10 5l3.5 3.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              )}
+            </div>
           </div>
         </form>
       </footer>
@@ -689,5 +690,4 @@ function QueuedTurnBar({
     </div>
   );
 }
-
 

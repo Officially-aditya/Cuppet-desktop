@@ -96,7 +96,18 @@ app.on('browser-window-created', (_event, window) => {
           await Promise.all([window.cuppet.sessions.get(id), window.cuppet.cognitive.modeGet(id)]);
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           for (let i = 0; i < 500; i++) {
-            if (document.querySelector(`article[data-message-id="${id}-u0"]`) && !document.querySelector('article[aria-busy="true"]')) return;
+            // History is paged and offscreen rows render on approach. Visit every row
+            // before measuring so the long-chat profile still includes the full fixture.
+            const log = document.querySelector('.react-messages');
+            const earlier = log?.querySelector('.chat-history-controls button');
+            const pending = log?.querySelector('article[aria-busy="true"]');
+            if (earlier) earlier.click();
+            else if (pending) pending.scrollIntoView({ block: 'center' });
+            else if (log?.querySelector(`article[data-message-id="${id}-u0"]`)) {
+              log.scrollTop = log.scrollHeight;
+              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+              return;
+            }
             await new Promise(resolve => setTimeout(resolve, 20));
           }
           throw new Error('History did not load');

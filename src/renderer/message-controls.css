@@ -274,6 +274,7 @@
 
 .thread-tool-summary {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
   padding: 3px 0;
@@ -314,6 +315,11 @@
   text-overflow: ellipsis;
   font-weight: 500;
   color: inherit;
+}
+
+.thread-tool-label > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .thread-tool-chip {
@@ -479,4 +485,4 @@
 .chat-loading-skeleton span:nth-child(2) { width: 85%; }
 .chat-loading-skeleton span:nth-child(3) { width: 60%; }
 .chat-history-controls { display: grid; justify-items: center; gap: 8px; margin-bottom: 20px; }
-.message-image-placeholder { display: grid; place-items: center; width: 160px; min-height: 100px; padding: 12px; color: var(--text-secondary); font-size: 12px; }
+.message-image-placeholder { display: grid; place-items: center; width: min(160px, 100%); min-height: 100px; padding: 12px; color: var(--text-secondary); font-size: 12px; }

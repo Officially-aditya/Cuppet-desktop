@@ -1,4 +1,5 @@
 import type { TranscriptItem, TranscriptTool } from './chat-transcript';
+import type { ScreenshotGroup } from './tool-screenshots';
 
 export type ToolKind = 'read' | 'search' | 'edit' | 'write' | 'command' | 'validate' | 'other';
 export type WorkGroup = { id: string; type: 'work-group'; items: Exclude<TranscriptItem, { type: 'status' }>[] };
@@ -96,10 +97,10 @@ export function summarizeTrace(trace: readonly TranscriptItem[]) {
   return { label, counts, failed, running, total };
 }
 
-export function groupTrace(trace: readonly TranscriptItem[]) {
-  const groups: (Exclude<TranscriptItem, TranscriptTool> | WorkGroup)[] = [];
-  for (const item of [...trace].sort((a, b) => a.sequence - b.sequence)) {
-    if (item.type === 'status' || (item.type === 'reasoning' && item.kind === 'commentary')) { groups.push(item); continue; }
+export function groupTrace(trace: readonly TranscriptItem[], screenshots: readonly ScreenshotGroup[] = []) {
+  const groups: (Exclude<TranscriptItem, TranscriptTool> | WorkGroup | ScreenshotGroup)[] = [];
+  for (const item of [...trace, ...screenshots].sort((a, b) => a.sequence - b.sequence)) {
+    if (item.type === 'status' || item.type === 'screenshots' || (item.type === 'reasoning' && item.kind === 'commentary')) { groups.push(item); continue; }
     const previous = groups.at(-1);
     if (previous?.type === 'work-group' && previous.items[0]?.type === item.type) previous.items.push(item);
     else groups.push({ id: item.id, type: 'work-group', items: [item] });
@@ -107,9 +108,10 @@ export function groupTrace(trace: readonly TranscriptItem[]) {
   return groups;
 }
 
-export function workGroupTiming(group: WorkGroup, next: TranscriptItem | WorkGroup | undefined, startedAt?: number, completedAt?: number | null) {
+export function workGroupTiming(group: WorkGroup, next: TranscriptItem | WorkGroup | ScreenshotGroup | undefined, startedAt?: number, completedAt?: number | null) {
   const first = group.items.find((item) => item.startedAt !== undefined)?.startedAt ?? startedAt;
   const boundary = next?.type === 'work-group' ? next.items[0]?.startedAt
+    : next?.type === 'screenshots' ? next.completedAt
     : next && next.type !== 'status' ? next.startedAt ?? next.completedAt : undefined;
   const latest = group.items.reduce<number | undefined>((end, item) => item.completedAt === undefined ? end : Math.max(end ?? 0, item.completedAt), undefined);
   if (group.items[0]?.type === 'reasoning') return { startedAt: first, completedAt: latest ?? boundary ?? completedAt };

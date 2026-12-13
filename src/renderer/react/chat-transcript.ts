@@ -29,10 +29,15 @@ export type TranscriptTool = {
   sequence: number;
   startedAt?: number;
   completedAt?: number;
+  /** The provider and execution adapter can report the same tool with different call ids. */
+  providerCallId?: string;
+  executionCallId?: string;
   /** The runtime's tool execution id, when the call ran through Cuppet's tool runtime. */
   executionId?: string;
   /** Browser screenshots the runtime stored for this call, loaded with sessions.toolImage. */
   imageCount?: number;
+  /** The result can arrive several events after the tool first appeared in the trace. */
+  imageSequence?: number;
 };
 
 export type TranscriptStatus = { id: string; type: 'status'; text: string; sequence: number; code?: string };
@@ -73,9 +78,15 @@ export function mergeTranscriptState(live: TranscriptState, durable: TranscriptS
       continue;
     }
     const byId = new Map<string, TranscriptItem>();
-    for (const item of persisted.items) byId.set(item.id, item);
+    // A window that joined mid-call can know just the execution id. History may
+    // instead use the earlier provider event as the same tool's row id.
+    const executions = new Map<string, TranscriptTool>();
+    for (const item of persisted.items) {
+      byId.set(item.id, item);
+      if (item.type === 'tool' && item.executionId) executions.set(item.executionId, item);
+    }
     for (const item of current.items) {
-      const durableItem = byId.get(item.id);
+      const durableItem = byId.get(item.id) ?? (item.type === 'tool' && item.executionId ? executions.get(item.executionId) : undefined);
       if (!durableItem) {
         byId.set(item.id, item);
         continue;
@@ -86,7 +97,9 @@ export function mergeTranscriptState(live: TranscriptState, durable: TranscriptS
         const latest = liveEnd > durableEnd || item.text.length > durableItem.text.length ? item : durableItem;
         byId.set(item.id, { ...latest, completedAt: latest.completedAt ?? item.completedAt ?? durableItem.completedAt });
       } else if (item.type === 'tool' && durableItem.type === 'tool') {
-        if (item.status !== 'running' && durableItem.status === 'running') byId.set(item.id, item);
+        if (item.status !== 'running' && durableItem.status === 'running') {
+          byId.set(durableItem.id, { ...durableItem, ...item, id: durableItem.id, sequence: durableItem.sequence });
+        }
       }
     }
     const liveUsage = current.contextUsage;
@@ -225,9 +238,10 @@ export function reduceTranscriptEvent(state: TranscriptState, event: RuntimeEven
   }
 
   if ((event.source === 'execution' && activityType.startsWith('activity.tool.')) || (event.source === 'provider' && activityType.startsWith('activity.tool.'))) {
+    const source = event.source;
     return updateMessageState(state, messageId, (current) => ({
       ...current,
-      items: updateTool(completeReasoning(current.items, createdAt), activity, sequence, createdAt),
+      items: updateTool(completeReasoning(current.items, createdAt), activity, source, sequence, createdAt),
     }));
   }
 
@@ -301,12 +315,23 @@ function reasoningCanMerge(last: TranscriptReasoning, sequence: number | null) {
   return end === null || sequence >= end;
 }
 
-function updateTool(items: TranscriptItem[], activity: Record<string, any>, sequence: number | null, createdAt: number): TranscriptItem[] {
-  const id = text(activity.executionId) || text(activity.callId) || `tool-${sequence ?? nextSequence(items)}`;
-  const toolName = text(activity.tool) || 'agent-tool';
-  const existingIndex = items.findIndex((item) => item.type === 'tool' && (
-    item.id === id || (toolName !== 'cuppet_subagent' && item.status === 'running' && item.tool === toolName)
-  ));
+function updateTool(items: TranscriptItem[], activity: Record<string, any>, source: 'execution' | 'provider', sequence: number | null, createdAt: number): TranscriptItem[] {
+  const callId = text(activity.callId);
+  const executionId = text(activity.executionId);
+  const toolName = text(activity.tool);
+  const sourceKey = source === 'execution' ? 'executionCallId' : 'providerCallId';
+  // Match the runtime result first. Parallel calls can share a tool name and start in a
+  // different order. Only pair by name when bridging two different event sources.
+  let existingIndex = executionId ? items.findIndex(item => item.type === 'tool' && item.executionId === executionId) : -1;
+  if (existingIndex < 0 && callId) {
+    existingIndex = items.findIndex(item => item.type === 'tool' &&
+      (!executionId || !item.executionId) &&
+      (item.id === callId || item.providerCallId === callId || item.executionCallId === callId));
+  }
+  if (existingIndex < 0 && toolName !== 'cuppet_subagent') {
+    existingIndex = items.findIndex(item => item.type === 'tool' && item.status === 'running' &&
+      item.tool === toolName && !item[sourceKey] && !(source === 'execution' && item.executionId));
+  }
   const existing = existingIndex >= 0 ? items[existingIndex] as TranscriptTool : null;
   const tool = toolName || existing?.tool || 'agent-tool';
   const argumentsJson = typeof activity.argumentsJson === 'string' && activity.argumentsJson !== '{}'
@@ -315,7 +340,7 @@ function updateTool(items: TranscriptItem[], activity: Record<string, any>, sequ
   const closed = activity.type === 'activity.tool.closed';
   const status: TranscriptTool['status'] = closed ? (activity.status === 'success' ? 'complete' : 'error') : 'running';
   const patch: TranscriptTool = {
-    id: existing?.id ?? id,
+    id: existing?.id ?? (executionId || callId || `tool-${sequence ?? nextSequence(items)}`),
     type: 'tool',
     status,
     tool,
@@ -324,10 +349,13 @@ function updateTool(items: TranscriptItem[], activity: Record<string, any>, sequ
     startedAt: existing?.startedAt ?? (Number(activity.startedAt) || createdAt),
     ...(closed ? { completedAt: Number(activity.completedAt) || createdAt } : {}),
     ...(typeof activity.details === 'string' && activity.details ? { details: activity.details } : existing?.details ? { details: existing.details } : {}),
-    ...(text(activity.executionId) ? { executionId: text(activity.executionId) } : existing?.executionId ? { executionId: existing.executionId } : {}),
+    ...(existing?.providerCallId ? { providerCallId: existing.providerCallId } : {}),
+    ...(existing?.executionCallId ? { executionCallId: existing.executionCallId } : {}),
+    ...(callId ? { [sourceKey]: callId } : {}),
+    ...(executionId || existing?.executionId ? { executionId: executionId || existing?.executionId } : {}),
     ...(Number.isSafeInteger(activity.imageCount) && activity.imageCount > 0
-      ? { imageCount: Math.min(activity.imageCount, 8) }
-      : existing?.imageCount ? { imageCount: existing.imageCount } : {}),
+      ? { imageCount: Math.min(activity.imageCount, 8), imageSequence: sequence ?? nextSequence(items) }
+      : existing?.imageCount ? { imageCount: existing.imageCount, imageSequence: existing.imageSequence } : {}),
   };
   if (existingIndex < 0) return boundItems([...items, patch]);
   const next = [...items];
@@ -379,7 +407,8 @@ function nextSequence(items: TranscriptItem[]) {
   let max = -1;
   for (let index = 0; index < items.length; index += 1) {
     const sequence = finiteSequence(items[index]?.sequence);
-    max = Math.max(max, sequence ?? index);
+    const item = items[index];
+    max = Math.max(max, sequence ?? index, item.type === 'tool' ? item.imageSequence ?? -1 : -1);
   }
   return max + 1;
 }
@@ -426,4 +455,3 @@ export function formatWorkedDuration(ms: number): string {
   const totalHours = Math.floor(totalMinutes / 60);
   return `${totalHours}h ${totalMinutes % 60}m`;
 }
-

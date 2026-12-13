@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ChatTranscript } from '../../../src/renderer/react/ChatTranscript';
+import { ChatComposer } from '../../../src/renderer/react/ChatComposer';
 import '../../../src/renderer/index.css';
 import { appendMarkdownText, updateMarkdownTail } from '../../../src/renderer/react/markdown-tail';
 import { renderMarkdown } from '../../../src/renderer/react/markdown';
@@ -22,11 +23,22 @@ const noop = () => {};
   </main></div>));
   const settle = async () => {
     const deadline = performance.now() + 10000;
-    while (document.querySelector('article[aria-busy="true"]')) {
-      if (performance.now() > deadline) throw new Error('Deferred history did not finish loading');
-      await new Promise(resolve => setTimeout(resolve, 10));
+    // Older rows are intentionally placeholders until they approach the viewport.
+    // Wait for visible history to render and for the scroll follower to settle.
+    const log = document.querySelector<HTMLElement>('.messages')!;
+    let stableFrames = 0;
+    while (stableFrames < 2) {
+      if (performance.now() > deadline) throw new Error('Visible history did not finish loading');
+      const height = log.scrollHeight;
+      const scroll = log.scrollTop;
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const bounds = log.getBoundingClientRect();
+      const loading = [...log.querySelectorAll('article[aria-busy="true"]')].some(row => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > bounds.top && rect.top < bounds.bottom;
+      });
+      stableFrames = !loading && height === log.scrollHeight && scroll === log.scrollTop ? stableFrames + 1 : 0;
     }
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   };
   const gap = (node: HTMLElement) => node.scrollHeight - node.clientHeight - node.scrollTop;
   localStorage.setItem('cuppet.desktop.scroll.scroll-long', '0');
@@ -345,4 +357,219 @@ let updateThought: (text: string, complete: boolean) => void;
   }
   response.remove();
   return { tailCases: cases.length, escapedText: true, retainedNodes: true, partialFormatting: true, paragraphSections: true };
+};
+
+// Check intrinsic sizing in Chromium. A transcript must not become a horizontal scroller
+// when one child needs more room, even with the workspace panels open.
+(window as any).exerciseChatLayout = async () => {
+  const previous = (window as any).cuppet;
+  const long = 'VeryLongName'.repeat(32);
+  const settings = { primary: { providerID: 'codex', modelID: long, variant: 'extra-high' }, savedProviderIDs: ['codex', 'kiro'] };
+  (window as any).cuppet = {
+    permissions: { autoSet: async () => {} },
+    settings: {
+      get: async () => settings,
+      models: async () => ({ providerID: 'codex', available: true, models: [{ id: long, label: long, description: long }] }),
+    },
+  };
+  const columns = (value: string) => '| ' + Array(48).fill(value).join(' | ') + ' |';
+  const markdown = [
+    '## ' + long, '[https://example.org/' + long + '](https://example.org)', '- `' + long + '`',
+    '```js\nconst value = "' + long + '";\n```',
+    [columns('heading'), columns('---'), columns('cell')].join('\n'),
+  ].join('\n\n');
+  const canvas = document.createElement('canvas');
+  canvas.width = 1600;
+  canvas.height = 900;
+  const dataUrl = canvas.toDataURL();
+  const sessionId = 'layout';
+  const items = [
+    { id: 'comment', type: 'reasoning', kind: 'commentary', sequence: 1, text: markdown, completedAt: 2 },
+    { id: 'edit', type: 'tool', tool: 'workspace_edit', sequence: 2, status: 'complete',
+      argumentsJson: JSON.stringify({ path: long + '.txt', old_text: 'before', new_text: 'after' }) },
+    { id: 'tool', type: 'tool', tool: long, sequence: 3, status: 'complete', argumentsJson: JSON.stringify({ command: long }) },
+    { id: 'thought', type: 'reasoning', sequence: 4, text: markdown, completedAt: 5 },
+  ];
+  const session = { id: sessionId, messages: [
+    { id: 'prompt', role: 'user', sessionId, content: long, attachments: [{ name: long }, { name: 'large.png', dataUrl }] },
+    { id: 'reply', role: 'assistant', sessionId, status: 'complete', content: markdown },
+  ] };
+  flushSync(() => root.render(<div className="app-shell react-app"><main className="main-pane react-main-pane">
+    <ChatTranscript session={session as any} project={null} running={false} transcript={{ reply: { items: items as any, preview: '' } }}
+      onInspectDiff={noop} onOpenLightbox={noop} />
+    <ChatComposer session={session as any} project={null} draft={null} mode="build" activeMode="orchestrate"
+      running={false} commands={[]} activity={[]} onOpenLightbox={noop} onModeChange={noop}
+      onStop={noop} onSend={async () => ({ clear: false })} />
+  </main></div>));
+  openTrace();
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.message-work-toggle')) flushSync(() => button.click());
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.thread-tool-summary')) flushSync(() => button.click());
+  const attachment = document.querySelector<HTMLImageElement>('.message-image-thumb-btn img')!;
+  attachment.scrollIntoView();
+  await attachment.decode();
+  const deadline = performance.now() + 5000;
+  while (!document.querySelector('.message-reasoning-content pre') || !document.querySelector('.turn-diff-card')) {
+    if (performance.now() > deadline) throw new Error('Missing expanded activity or diff: ' + document.querySelector('.assistant')?.textContent?.slice(-300));
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const shell = document.querySelector<HTMLElement>('.react-app')!;
+  const prompt = document.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+  flushSync(() => prompt.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+  if (!document.querySelector('.composer-attachment')) throw new Error('Attachment recall failed');
+  if (document.querySelector('.model-picker-name')?.textContent !== long || !document.querySelector('.model-picker-effort')) {
+    throw new Error('Expected long model name and effort');
+  }
+  const issues: string[] = [];
+  const widths = [274, 320, 380, 540, 1100];
+  for (const width of widths) {
+    shell.style.width = width + 'px';
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    for (const element of document.querySelectorAll<HTMLElement>(
+      '.react-main-pane, .messages, .message, .message-content, .message-image-thumb-btn, .message-trace, .message-work, .thread-tool-row, .thread-tool-detail, .turn-diff-card, .markdown-block, ' +
+      '.react-composer-wrap, .react-composer, .react-composer-actions, .model-picker, .model-picker-trigger'
+    )) {
+      if (element.scrollWidth > element.clientWidth + 1) issues.push(width + ' ' + element.className + ' ' + element.scrollWidth + ' > ' + element.clientWidth);
+    }
+    const attachments = document.querySelector<HTMLElement>('.composer-attachments')!;
+    if (attachments.clientWidth < 80) issues.push(width + ' no room for attachments: ' + attachments.clientWidth);
+    if (document.querySelector('.turn-diff-card')!.getBoundingClientRect().height > 60) issues.push(width + ' oversized file preview');
+    const bar = document.querySelector('.react-composer-actions')!.getBoundingClientRect();
+    for (const selector of ['.composer-attach-button', '.composer-mode-trigger', '.platform-picker', '.model-picker-trigger', '.send-button']) {
+      const rect = document.querySelector(selector)!.getBoundingClientRect();
+      if (!rect.width || rect.left < bar.left - 1 || rect.right > bar.right + 1) issues.push(width + ' overflow on ' + selector);
+    }
+    if (document.querySelector('.model-picker-name')!.getBoundingClientRect().width < 32) issues.push(width + ' missing model name');
+    for (const selector of ['.composer-mode-picker', '.platform-picker', '.model-picker']) {
+      const picker = document.querySelector(selector)!;
+      const trigger = picker.querySelector('button')!;
+      flushSync(() => trigger.click());
+      const menu = picker.querySelector<HTMLElement>('[role="listbox"]')!;
+      const rect = menu.getBoundingClientRect();
+      const pane = document.querySelector('.react-main-pane')!.getBoundingClientRect();
+      if (rect.left < pane.left || rect.right > pane.right || menu.scrollWidth > menu.clientWidth + 1) {
+        issues.push(width + ' overflowing menu on ' + selector);
+      }
+      flushSync(() => trigger.click());
+    }
+    for (const selector of ['.assistant > .message-content pre', '.assistant > .message-content .md-table-wrap']) {
+      const node = document.querySelector<HTMLElement>(selector)!;
+      node.scrollLeft = 20;
+      if (!node.scrollLeft) issues.push(width + ' no local scrolling on ' + selector);
+    }
+  }
+  // The composer can be very narrow even on a wide display when both panels are open.
+  const queue = [{ id: 'queued', params: { text: long, attachments: Array(8).fill({ name: 'shot.png', dataUrl }) } }];
+  const question = { id: 'question', questions: [{ header: 'File', question: long, options: [{ label: long, description: long }] }] };
+  flushSync(() => root.render(<div className="app-shell react-app" style={{ width: 274 }}><main className="main-pane react-main-pane">
+    <div />
+    <ChatComposer session={session as any} project={null} draft={null} mode="build" activeMode="orchestrate"
+      running commands={[]} activity={[]} queuedTurns={queue as any} question={question as any}
+      onOpenLightbox={noop} onModeChange={noop} onStop={noop} onSend={async () => ({ clear: false })} />
+  </main></div>));
+  for (const selector of ['.queued-turn-copy', '.queued-turn-bar', '.question-inline-bar', '.question-inline-body', '.react-composer-wrap', '.react-main-pane']) {
+    const element = document.querySelector<HTMLElement>(selector)!;
+    if (element.scrollWidth > element.clientWidth + 1) issues.push(selector + ' ' + element.scrollWidth + ' > ' + element.clientWidth);
+  }
+  if (document.querySelector('.send-button')!.getBoundingClientRect().bottom > window.innerHeight) {
+    issues.push('Wrapping a long question pushed the composer out of view');
+  }
+  if (window.innerWidth > 860) {
+    // Both panels at their largest allowed widths used to squeeze chat down to 140px.
+    flushSync(() => root.render(<div className="cuppet-shell-header">
+      <div className="app-shell react-app workspace-panel-open">
+        <aside className="sidebar react-sidebar" style={{ '--sidebar-width': '420px' } as React.CSSProperties} />
+        <main className="main-pane react-main-pane" />
+        <aside className="workspace-panel" style={{ width: window.innerWidth - 560 }} />
+      </div>
+    </div>));
+    const sidebar = document.querySelector('.react-sidebar')!.getBoundingClientRect();
+    const chat = document.querySelector('.react-main-pane')!.getBoundingClientRect();
+    const panel = document.querySelector('.workspace-panel')!.getBoundingClientRect();
+    if (chat.width < 274 || sidebar.right > chat.left || chat.right > panel.left || panel.right > window.innerWidth) {
+      issues.push('Side panels overlap chat or leave too little room');
+    }
+  }
+  (window as any).cuppet = previous;
+  if (issues.length) throw new Error('Chat overflow: ' + issues.join(', '));
+  return { boundedChatWidths: widths };
+};
+
+(window as any).exerciseScreenshots = async () => {
+  const id = 'capture-timeline';
+  localStorage.removeItem('cuppet.desktop.trace.' + id);
+  const canvas = document.createElement('canvas');
+  canvas.width = 1920;
+  canvas.height = 1080;
+  const context = canvas.getContext('2d')!;
+  context.fillStyle = '#ccdfef';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = '#174365';
+  context.fillRect(0, 0, canvas.width, 130);
+  const wide = canvas.toDataURL();
+  canvas.width = 480;
+  canvas.height = 1200;
+  context.fillStyle = '#ccdfef';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = '#174365';
+  context.fillRect(0, 0, canvas.width, 80);
+  const tall = canvas.toDataURL();
+  let opened = '';
+  let attempts = 0;
+  const previous = (window as any).cuppet;
+  (window as any).cuppet = { sessions: { toolImage: async (session: string, execution: string, index: number) => {
+    if (session !== id || execution !== 'capture') throw new Error('Incorrect image request');
+    if (index === 1 && !attempts++) return null;
+    return { dataUrl: index ? tall : wide };
+  } } };
+  const items: any[] = [
+    { type: 'reasoning', id: 'before', kind: 'commentary', text: 'Inspecting the page.', sequence: 1, completedAt: 2 },
+    { type: 'tool', id: 'capture', executionId: 'capture', tool: 'browser_observe', argumentsJson: '{}', status: 'complete', sequence: 2, imageSequence: 3, imageCount: 2 },
+  ];
+  const render = (live: boolean) => flushSync(() => root.render(<div className="app-shell react-app"><main className="main-pane react-main-pane">
+    <ChatTranscript session={{ id, messages: [{ id, sessionId: id, role: 'assistant', content: live ? '' : 'Final response', status: live ? 'streaming' : 'complete' }] } as any}
+      project={null} running={live} transcript={{ [id]: { items: [...items], preview: '' } }}
+      onInspectDiff={noop} onOpenLightbox={image => { opened = image.src; }} />
+  </main></div>));
+  const wait = async (condition: () => boolean) => {
+    const deadline = performance.now() + 5000;
+    while (!condition()) {
+      if (performance.now() > deadline) throw new Error('Screenshot loading or retry timed out');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  try {
+    render(true);
+    const buttons = document.querySelectorAll<HTMLButtonElement>('.message-trace .tool-screenshot');
+    if (buttons.length !== 2) throw new Error('Screenshots should be visible inline without expanding tool details');
+    await wait(() => Boolean(buttons[0].querySelector('img')?.naturalWidth && buttons[1].querySelector('[role="alert"]')));
+    buttons[0].click();
+    if (opened !== wide) throw new Error('The full screenshot did not open');
+    buttons[1].click();
+    await wait(() => Boolean(buttons[1].querySelector('img')?.naturalWidth));
+    if (opened !== tall || attempts !== 2) throw new Error('Retry failed to open the correct image');
+    for (const button of buttons) {
+      const { width, height } = button.getBoundingClientRect();
+      const img = button.querySelector('img')!;
+      if (!width || !height || width > 120 || height > 80 || Math.abs(width / height - img.naturalWidth / img.naturalHeight) > 0.03) {
+        throw new Error('Oversized or distorted screenshot: ' + width + 'x' + height);
+      }
+    }
+    items.push({ type: 'reasoning', id: 'after', kind: 'commentary', text: 'The page loaded.', sequence: 4, completedAt: 5 });
+    render(true);
+    const checkOrder = () => {
+      const row = document.querySelector<HTMLElement>('.message-trace > .tool-screenshots');
+      if (!row?.previousElementSibling?.matches('.message-work') || !row.nextElementSibling?.matches('.message-commentary') ||
+          row.offsetWidth > 250 || document.querySelectorAll('.tool-screenshot').length !== 2) throw new Error('Incorrect screenshot placement or size');
+    };
+    checkOrder();
+    if (!buttons[0].isConnected) throw new Error('Streaming replaced an earlier screenshot');
+    render(false);
+    if (document.querySelector('.tool-screenshot') || !document.querySelector('.message-cuppet-toggle')?.textContent?.includes('2 screenshots') ||
+        !document.querySelector('.assistant > .message-content')?.textContent?.includes('Final response')) throw new Error('Screenshots should fold with finished activity');
+    openTrace();
+    checkOrder();
+    return { inlineScreenshots: true, fullSizeRetry: true };
+  } finally {
+    (window as any).cuppet = previous;
+  }
 };

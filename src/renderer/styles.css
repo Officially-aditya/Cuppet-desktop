@@ -338,6 +338,8 @@ button {
   max-width: 820px;
   margin: 0 auto 22px;
   display: grid;
+  /* Keep the minimum width of code, tables and images local to the block. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
 }
 
