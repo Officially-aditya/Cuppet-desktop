@@ -61,7 +61,11 @@ expect(journal.includes("const files = entry.kind === 'batch' ? entry.files") &&
 expect(journal.includes('contentBase64') && !/git\s+(?:reset|checkout|clean|restore)\b/i.test(journal), 'undo must remain byte-exact and non-destructive');
 
 const permissions = text['src/runtime/permissions.mjs'];
-expect(permissions.includes("fingerprintKey = ''") && permissions.includes('permissionFingerprint(action, normalized, fingerprintKey)') && permissions.includes("createHash('sha256')") && permissions.includes("JSON.stringify([action, resources, String(fingerprintKey ?? '')])") && permissions.includes('approvals.add(pending.fingerprint)'), 'exact batch/diff permission fingerprinting is missing');
+expect(permissions.includes("fingerprintKey = ''")
+  && permissions.includes('permissionFingerprint(action, normalized, fingerprintKey, forcePrompt)')
+  && permissions.includes("createHash('sha256')")
+  && permissions.includes("JSON.stringify([action, resources, String(fingerprintKey ?? ''), forcePrompt])")
+  && permissions.includes('approvals.add(pending.fingerprint)'), 'permission fingerprints must bind the action, resources, batch/diff key and provider prompt mode');
 
 const service = text['src/runtime/service.mjs']; const serviceDense = dense['src/runtime/service.mjs'];
 expect(service.includes('new ProjectWriter()'), 'runtime does not own shared project writer');
@@ -82,7 +86,7 @@ for (const script of ['src/runtime/tst-client.mjs','src/runtime/tst-edit-batches
   const checked = spawnSync(process.execPath, ['--check', script], { cwd: root, stdio: 'inherit' });
   if (checked.status !== 0) process.exit(checked.status ?? 1);
 }
-const tests = ['test/original-c1-batch-edit.test.mjs','test/original-c1-tool-loop.test.mjs'];
+const tests = ['test/original-c1-batch-edit.test.mjs','test/original-c1-tool-loop.test.mjs','test/c1-permissions.test.mjs'];
 const testRun = spawnSync(process.execPath, ['--test', ...tests], { cwd: root, stdio: 'inherit' });
 if (testRun.status !== 0) process.exit(testRun.status ?? 1);
 console.log('Original C1 gate passed: revision-bound structural discovery/read, staged multi-file prepare/apply, shared mutation serialization, graph receipts, verifier evidence, and conflict-safe undo verified.');

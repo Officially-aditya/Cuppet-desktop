@@ -67,7 +67,8 @@ test('prepare is write-free; apply mutates multiple files behind one undo bounda
   assert.equal(await readFile(join(root, 'a.ts'), 'utf8'), 'export const a = 10;\n');
   assert.equal(await readFile(join(root, 'b.ts'), 'utf8'), 'export const b = 20;\n');
   assert.equal(permissions.length, 1);
-  assert.match(permissions[0].fingerprintKey, new RegExp(`^tst-batch:${prepared.id}:`));
+  assert.match(prepared.diffDigest, /^[a-f0-9]{64}$/);
+  assert.equal(permissions[0].fingerprintKey, `tst-batch:${prepared.id}:${prepared.diffDigest}`);
   assert.deepEqual(await journal.graphInvalidations(root), []);
 
   const status = await journal.status('s1');
