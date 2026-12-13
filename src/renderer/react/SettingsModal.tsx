@@ -510,8 +510,8 @@ function PersonalisationPanel({ compact, reduceMotion, onCompact, onReduceMotion
       </div>
     </div>
     <div className="settings-card"><div className="settings-card-heading"><div><h3>Interface</h3><p>These preferences are stored only on this computer.</p></div></div>
-    <label className="settings-toggle-row"><div><strong>Compact sidebar</strong><span>Reduce vertical spacing for projects and conversations.</span></div><input type="checkbox" checked={compact} onChange={(event) => onCompact(event.target.checked)} /></label>
-    <label className="settings-toggle-row"><div><strong>Reduce motion</strong><span>Minimise interface animations and smooth scrolling.</span></div><input type="checkbox" checked={reduceMotion} onChange={(event) => onReduceMotion(event.target.checked)} /></label>
+    <label className="settings-toggle-row"><div><strong>Compact sidebar</strong><span>Reduce vertical spacing for projects and conversations.</span></div><input type="checkbox" role="switch" checked={compact} onChange={(event) => onCompact(event.target.checked)} /></label>
+    <label className="settings-toggle-row"><div><strong>Reduce motion</strong><span>Minimise interface animations and smooth scrolling.</span></div><input type="checkbox" role="switch" checked={reduceMotion} onChange={(event) => onReduceMotion(event.target.checked)} /></label>
     </div>
   </>;
 }

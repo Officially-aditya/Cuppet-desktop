@@ -118,11 +118,11 @@ export function GeneralPanel() {
       </div>
       <label className="settings-toggle-row">
         <div><strong>Workspace panel (preview)</strong><span>Show Files, Changes, Browser and the project graph in a resizable right-hand panel instead of a floating overlay.</span></div>
-        <input type="checkbox" checked={workspacePanel} onChange={(event) => { writeWorkspacePanelEnabled(event.target.checked); setWorkspacePanel(event.target.checked); }} />
+        <input type="checkbox" role="switch" checked={workspacePanel} onChange={(event) => { writeWorkspacePanelEnabled(event.target.checked); setWorkspacePanel(event.target.checked); }} />
       </label>
       <label className="settings-toggle-row">
         <div><strong>Open chat links in workspace panel</strong><span>Open clicked project file references in the Files tab and web links in the Browser tab instead of external apps.</span></div>
-        <input type="checkbox" disabled={!workspacePanel} checked={workspaceLinks} onChange={(event) => { writeWorkspaceLinksEnabled(event.target.checked); setWorkspaceLinks(event.target.checked); }} />
+        <input type="checkbox" role="switch" disabled={!workspacePanel} checked={workspaceLinks} onChange={(event) => { writeWorkspaceLinksEnabled(event.target.checked); setWorkspaceLinks(event.target.checked); }} />
       </label>
     </div>
 

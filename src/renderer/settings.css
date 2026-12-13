@@ -284,6 +284,10 @@
   cursor: pointer;
 }
 
+.settings-toggle-row:has(input:disabled) {
+  cursor: not-allowed;
+}
+
 /* Settings hub owns its field skin. Do not fall back to native Electron/macOS controls. */
 
 .settings-hub-dialog input:not([type="checkbox"]),.settings-hub-dialog select,.settings-hub-dialog textarea {
@@ -332,48 +336,38 @@
   background-repeat: no-repeat;
 }
 
-/* Compact custom switches replace raw square checkboxes. */
-
-.settings-toggle-row input[type="checkbox"] {
+.settings-toggle-row input[role="switch"] {
   position: relative;
   flex: 0 0 auto;
-  width: 30px;
+  width: 32px;
   height: 18px;
   margin: 0;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 999px;
-  background: var(--panel);
-  outline: none;
+  background: var(--line-strong);
   cursor: pointer;
-  -webkit-appearance: none;
   appearance: none;
-  transition: background .14s ease,border-color .14s ease;
+  transition: background-color .14s ease;
 }
 
-.settings-toggle-row input[type="checkbox"]::after {
+.settings-toggle-row input[role="switch"]::after {
   content: '';
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  background: var(--panel-2);
-  transition: transform .14s ease,background .14s ease;
+  background: var(--accent-text);
+  transition: transform .14s ease;
 }
 
-.settings-toggle-row input[type="checkbox"]:hover {
-  border-color: var(--line);
+.settings-toggle-row input[role="switch"]:checked {
+  background: var(--accent);
 }
 
-.settings-toggle-row input[type="checkbox"]:checked {
-  border-color: var(--line);
-  background: var(--panel-2);
-}
-
-.settings-toggle-row input[type="checkbox"]:checked::after {
-  transform: translateX(12px);
-  background: var(--surface-inset);
+.settings-toggle-row input[role="switch"]:checked::after {
+  transform: translateX(100%);
 }
 
 .settings-form-grid {

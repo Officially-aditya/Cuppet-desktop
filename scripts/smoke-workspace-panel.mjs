@@ -99,11 +99,29 @@ void app.whenReady().then(async () => {
   }, selector, key);
 
   await until('project sessions', () => has('.react-app', 'Beta Chat'));
-  await evaluate(() => {
-    localStorage.setItem('cuppet.desktop.pref.workspace-panel', '1');
-    localStorage.setItem('cuppet.desktop.pref.workspace-links', '1');
-    window.dispatchEvent(new Event('cuppet:workspace-panel-setting'));
+  await clickNamed('button', 'Settings');
+  await until('workspace settings', () => has('.general-settings-stack', 'Workspace panel'));
+  const checkSwitches = async () => evaluate(async () => {
+    const inputs = [...document.querySelectorAll('.general-settings-stack .settings-toggle-row input')];
+    for (const input of inputs) {
+      await Promise.all(input.getAnimations({ subtree: true }).map((animation) => animation.finished));
+      const track = getComputedStyle(input);
+      const thumb = getComputedStyle(input, '::after');
+      const left = parseFloat(thumb.left) + new DOMMatrix(thumb.transform === 'none' ? undefined : thumb.transform).m41;
+      const right = input.clientWidth - left - parseFloat(thumb.width);
+      if (input.offsetWidth <= input.offsetHeight || track.backgroundImage !== 'none' ||
+          !(left > 0 && right > 0 && (input.checked ? left > right : left < right))) {
+        throw new Error('Invalid switch track or thumb position for ' + input.labels[0].querySelector('strong').textContent);
+      }
+    }
+    return inputs.map((input) => ({ checked: input.checked, disabled: input.disabled }));
   });
+  const panelToggle = '.general-settings-stack .settings-toggle-row:first-of-type';
+  if (await evaluate((selector) => document.querySelector(selector + ' input').checked, panelToggle)) await click(panelToggle);
+  assert.deepEqual(await checkSwitches(), [{ checked: false, disabled: false }, { checked: true, disabled: true }]);
+  await click(panelToggle);
+  assert.deepEqual(await checkSwitches(), [{ checked: true, disabled: false }, { checked: true, disabled: false }]);
+  await click('.settings-close-button');
   await switchChat('beta', 'Beta Chat');
   await clickNamed('.react-messages a, .react-messages [data-cuppet-project-file]', 'Web beta');
   await until('Beta web link', () => browserAt('beta', origin + '/beta'));
