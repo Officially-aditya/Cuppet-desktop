@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { BROWSERCONTROL_SOURCE_REVISION } from '../scripts/browsercontrol-source-pin.mjs';
 import { credentialStorageStatus } from '../src/main/credential-storage.mjs';
 import { RuntimeClient } from '../src/main/runtime-client.mjs';
 
@@ -78,6 +79,14 @@ test('package metadata makes bootstrap security, audit, and ASAR packaging autho
   assert.match(bootstrap, /setPermissionRequestHandler/);
   assert.match(bootstrap, /setPermissionCheckHandler/);
   assert.match(bootstrap, /will-navigate/);
+});
+
+test('desktop workflows check out the BrowserControl revision accepted by staging', async () => {
+  for (const name of ['apple-silicon-test', 'build-desktop', 'ci', 'release-windows', 'release']) {
+    const workflow = await readFile(join(root, '.github/workflows', name + '.yml'), 'utf8');
+    const checkout = workflow.match(/repository:\s*Officially-aditya\/browserControl\s+ref:\s*(\S+)/);
+    assert.equal(checkout?.[1], BROWSERCONTROL_SOURCE_REVISION, name + ' must match scripts/browsercontrol-source-pin.mjs');
+  }
 });
 
 test('Windows release packages native terminal helpers and smoke tests the installed terminal', async () => {
