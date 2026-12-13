@@ -52,6 +52,41 @@ test('tool output that already holds a unified diff is used as is', () => {
   assert.deepEqual(parseDiff(turn.rawDiff, turn.files).map((file) => [file.path, file.additions, file.deletions]), [['src/a.ts', 1, 1]]);
 });
 
+test('masked native writes count once, with files taken from the applied diff', () => {
+  const diff = '--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1,1 @@\n+export {};\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,1 @@\n-old\n+new';
+  const masked = (id, details) => ({ id, type: 'tool', tool: 'tst_edit_batch', argumentsJson: '{}', sequence: Number(id.replace(/\D/g, '')), status: 'complete', details });
+  const turn = collectTurnDiff([
+    { id: 'p1', type: 'tool', tool: 'Write File', argumentsJson: JSON.stringify({ path: '/repo/src/new.ts', text: 'export {};' }), sequence: 1, status: 'complete' },
+    masked('t2', `TST EDIT BATCH PREPARED (no files written)\nbatch_id: b1\npaths: src/new.ts, src/a.ts\n\n${diff}`),
+    masked('t3', `TST EDIT BATCH APPLIED\nbatch_id: b1\npaths: src/new.ts, src/a.ts\n\n${diff}`),
+  ]);
+  assert.deepEqual(turn.files.map((file) => [file.path, file.status]), [['src/new.ts', 'added'], ['src/a.ts', 'modified']]);
+  assert.deepEqual(parseDiff(turn.rawDiff, turn.files).map((file) => [file.path, file.additions, file.deletions]), [['src/new.ts', 1, 0], ['src/a.ts', 1, 1]]);
+});
+
+test('a batch preview and a failed apply leave the Changes tab empty', () => {
+  const batch = 'mcp_cuppet_runtime_ab12_tst_edit_batch';
+  const diff = '--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before\n+after';
+  const turn = collectTurnDiff([
+    tool('t1', batch, { action: 'prepare', operations: [{ op: 'replace_text', path: 'a.ts' }] },
+      { details: 'TST EDIT BATCH PREPARED (no files written)\n' + diff }),
+    tool('t2', batch, { action: 'apply' }, { status: 'error', details: diff }),
+  ]);
+  assert.deepEqual(turn, { files: [], rawDiff: '' });
+});
+
+test('argument-free diffs match the diff viewer for quoted paths, deletions and header-like content', () => {
+  const details = [
+    'TST EDIT BATCH APPLIED',
+    '--- "a/src/a b.ts"\tdate', '+++ "b/src/a b.ts"\tdate', '@@ -1,2 +1,2 @@',
+    '--- old note', ' context', '+++ new note',
+    '--- a/src/gone.ts', '+++ /dev/null', '@@ -1 +0,0 @@', '-old',
+  ].join('\r\n');
+  const turn = collectTurnDiff([tool('t1', 'tst_edit_batch', {}, { details })]);
+  assert.deepEqual(turn.files.map((file) => [file.path, file.status]), [['src/a b.ts', 'modified'], ['src/gone.ts', 'deleted']]);
+  assert.deepEqual(parseDiff(turn.rawDiff, turn.files).map((file) => [file.path, file.additions, file.deletions]), [['src/a b.ts', 1, 1], ['src/gone.ts', 0, 1]]);
+});
+
 test('the chat model merges turns with the journal and flags shell changes', () => {
   const first = collectTurnDiff([tool('t1', 'workspace_edit', { path: '/repo/src/app.ts', old_text: 'a', new_text: 'b' })]);
   const second = collectTurnDiff([tool('t2', 'workspace_edit', { path: 'src/app.ts', old_text: 'b', new_text: 'c\nd' })]);

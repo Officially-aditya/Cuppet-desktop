@@ -1,4 +1,4 @@
-import type { DiffFile } from './diff-parse';
+import { parseDiff, type DiffFile } from './diff-parse';
 import { classifyTool, parseToolArguments, toolTargets } from './trace-summary';
 
 /** The parts of a transcript trace item that diff extraction reads. */
@@ -31,6 +31,8 @@ export function collectTurnDiff(trace: readonly TurnDiffItem[]): TurnDiff {
     // MCP clients can prefix tool names (for example `mcp_<server>_tst_edit_batch`).
     const tool = /(^|[_.:/-])tst_edit_batch$/.test(normalized) ? 'tst_edit_batch' : item.tool;
     const kind = classifyTool(tool);
+    // The prepare call only previews the diff that the apply call will report.
+    if (tool === 'tst_edit_batch' && item.details?.startsWith('TST EDIT BATCH PREPARED')) continue;
     const itemDiff = item.details && item.details.includes('--- ') && item.details.includes('+++ ') ? item.details : '';
     const isEdit = kind === 'edit' || kind === 'write' || Boolean(itemDiff);
     if (!isEdit) continue;
@@ -43,6 +45,14 @@ export function collectTurnDiff(trace: readonly TurnDiffItem[]): TurnDiff {
 
     if (itemDiff) {
       append(itemDiff);
+      // Masked native writes carry no arguments. Use the viewer's path and status for each file.
+      if (!targets.length) {
+        for (const { path, status, raw } of parseDiff(itemDiff)) {
+          const file = filesMap.get(path);
+          if (!file) filesMap.set(path, { path, status, diff: raw });
+          else if (!file.diff) file.diff = raw;
+        }
+      }
       for (const target of targets) {
         const file = filesMap.get(target);
         if (file && !file.diff) file.diff = itemDiff;
