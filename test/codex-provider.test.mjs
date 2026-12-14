@@ -475,12 +475,12 @@ test('desktop dynamic tools only execute on the approved Codex thread and turn',
 
 function safariRequest(id, changes = {}) {
   return { method: 'mcpServer/elicitation/request', id, params: {
-    threadId: 'thread-1', turnId: 'turn-1', serverName: 'cua_repl', environmentId: null,
+    threadId: 'thread-1', turnId: 'turn-1', serverName: 'cua_repl', environmentId: 'local',
     mode: 'form', message: 'Allow Computer Use to use "Safari"?',
     requestedSchema: { type: 'object', properties: {} },
     _meta: {
       codex_approval_kind: 'mcp_tool_call', connector_id: 'computer-use', connector_name: 'Computer Use',
-      tool_params: { app: 'com.apple.Safari' }, tool_params_display: [{ name: 'app', display_name: 'App', value: 'Safari' }],
+      tool_name: 'get_app_state', tool_params: { app: 'com.apple.Safari' }, tool_params_display: [{ name: 'app', display_name: 'App', value: 'Safari' }],
       persist: ['session', 'always'],
     },
     ...changes,
@@ -500,7 +500,8 @@ test('managed Codex forwards only Safari approvals for this parent turn', async 
   const meta = safariRequest(0).params._meta;
   const invalid = [
     { serverName: 'external' }, { threadId: 'child' }, { turnId: 'old' }, { turnId: null },
-    { environmentId: 'remote' }, { mode: 'url' }, { _meta: null },
+    { environmentId: 'remote' }, { environmentId: 'local/remote' }, { environmentId: '' },
+    { environmentId: ['local'] }, { mode: 'url' }, { _meta: null },
     { _meta: { ...meta, connector_id: 'other' } },
     { _meta: { ...meta, tool_params: { app: 'com.apple.Safari.evil' } } },
     { _meta: { ...meta, tool_params: { app: 'computer-audio' } } },
@@ -511,6 +512,8 @@ test('managed Codex forwards only Safari approvals for this parent turn', async 
   client.finish = () => setImmediate(() => {
     client.emit('request', safariRequest(0));
     client.emit('request', safariRequest(1));
+    client.emit('request', safariRequest(90, { environmentId: null }));
+    client.emit('request', safariRequest(91, { environmentId: undefined }));
     invalid.forEach((changes, i) => client.emit('request', safariRequest(i + 2, changes)));
     client.emit('request', { id: 99, method: 'item/commandExecution/requestApproval', params: {} });
     setImmediate(finish);
@@ -523,7 +526,7 @@ test('managed Codex forwards only Safari approvals for this parent turn', async 
     assert.equal(prompts.length, 1);
     assert.equal(prompts[0].aborted, true);
     const reply = id => client.responses.find(r => r.id === id).result;
-    for (const id of [0, 1]) assert.deepEqual(reply(id), { action: 'accept', content: {}, _meta: null });
+    for (const id of [0, 1, 90, 91]) assert.deepEqual(reply(id), { action: 'accept', content: {}, _meta: null });
     invalid.forEach((_, i) => assert.equal(reply(i + 2).action, 'cancel'));
     assert.deepEqual(reply(99), { decision: 'decline' });
     client.responses.length = 0;

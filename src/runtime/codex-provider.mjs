@@ -387,7 +387,8 @@ async function answerSafariRequest(turn, params) {
   // free-form prompt text. Do not answer browser, audio or data-entry forms.
   const meta = params._meta;
   const schema = params.requestedSchema;
-  if (params.serverName !== 'cua_repl' || params.environmentId != null || params.mode !== 'form' ||
+  // The bundled app-server labels local requests explicitly. Older versions omit the ID.
+  if (params.serverName !== 'cua_repl' || (params.environmentId ?? 'local') !== 'local' || params.mode !== 'form' ||
       meta?.codex_approval_kind !== 'mcp_tool_call' || meta.connector_id !== 'computer-use' ||
       meta.tool_params?.app !== 'com.apple.Safari' || Object.keys(meta.tool_params).length !== 1 ||
       schema?.type !== 'object' || !schema.properties || typeof schema.properties !== 'object' ||
