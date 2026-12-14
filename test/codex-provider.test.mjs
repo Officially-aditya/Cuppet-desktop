@@ -472,3 +472,97 @@ test('desktop dynamic tools only execute on the approved Codex thread and turn',
   assert.deepEqual(client.responses.filter(r => r.error).map(r => r.id), [601,602,603]);
   assert.equal(client.responses.find(r => r.id === 604).result.contentItems[0].type, 'inputImage');
 });
+
+function safariRequest(id, changes = {}) {
+  return { method: 'mcpServer/elicitation/request', id, params: {
+    threadId: 'thread-1', turnId: 'turn-1', serverName: 'cua_repl', environmentId: null,
+    mode: 'form', message: 'Allow Computer Use to use "Safari"?',
+    requestedSchema: { type: 'object', properties: {} },
+    _meta: {
+      codex_approval_kind: 'mcp_tool_call', connector_id: 'computer-use', connector_name: 'Computer Use',
+      tool_params: { app: 'com.apple.Safari' }, tool_params_display: [{ name: 'app', display_name: 'App', value: 'Safari' }],
+      persist: ['session', 'always'],
+    },
+    ...changes,
+  } };
+}
+
+test('managed Codex forwards only Safari approvals for this parent turn', async () => {
+  const client = new FakeCodexClient({ toolCall: false });
+  const finish = client.finish.bind(client);
+  const prompts = [];
+  const runtime = new JournaledToolRuntime({ journal: null });
+  const adapter = new CodexSubscriptionProvider({ providerID: 'codex', codexLaunch: { command: 'fake' }, clientFactory: () => client });
+  const run = decision => runtime.run({
+    adapter, sessionId: 'safari-chat', messages: [{ role: 'user', content: 'Inspect Safari' }],
+    onDelta: () => {}, requestSafariAccess: async signal => { prompts.push(signal); return decision; },
+  });
+  const meta = safariRequest(0).params._meta;
+  const invalid = [
+    { serverName: 'external' }, { threadId: 'child' }, { turnId: 'old' }, { turnId: null },
+    { environmentId: 'remote' }, { mode: 'url' }, { _meta: null },
+    { _meta: { ...meta, connector_id: 'other' } },
+    { _meta: { ...meta, tool_params: { app: 'com.apple.Safari.evil' } } },
+    { _meta: { ...meta, tool_params: { app: 'computer-audio' } } },
+    { _meta: { ...meta, tool_params: { app: 'com.apple.Safari', extra: 'x' } } },
+    { requestedSchema: { type: 'object', properties: { password: { type: 'string' } } } },
+    { requestedSchema: { type: 'object', properties: {}, required: ['other'] } },
+  ];
+  client.finish = () => setImmediate(() => {
+    client.emit('request', safariRequest(0));
+    client.emit('request', safariRequest(1));
+    invalid.forEach((changes, i) => client.emit('request', safariRequest(i + 2, changes)));
+    client.emit('request', { id: 99, method: 'item/commandExecution/requestApproval', params: {} });
+    setImmediate(finish);
+  });
+  try {
+    await run(true);
+    assert.deepEqual(client.threadParams.approvalPolicy, { granular: {
+      sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true,
+    } });
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0].aborted, true);
+    const reply = id => client.responses.find(r => r.id === id).result;
+    for (const id of [0, 1]) assert.deepEqual(reply(id), { action: 'accept', content: {}, _meta: null });
+    invalid.forEach((_, i) => assert.equal(reply(i + 2).action, 'cancel'));
+    assert.deepEqual(reply(99), { decision: 'decline' });
+    client.responses.length = 0;
+    await run(false);
+    assert.equal(prompts.length, 2);
+    assert.equal(reply(0).action, 'cancel');
+    assert.equal(reply(1).action, 'cancel');
+  } finally { await runtime.close(); }
+});
+
+test('a pending Safari prompt is invalidated on completion, cancellation or server exit', async () => {
+  for (const end of ['complete', 'abort', 'exit']) {
+    const client = new FakeCodexClient({ toolCall: false });
+    const finish = client.finish.bind(client);
+    client.finish = () => {};
+    const pending = deferred();
+    const controller = new AbortController();
+    let prompt;
+    const runtime = new CodexSessionRuntime({ configuration: { codexLaunch: { command: 'fake' }, clientFactory: () => client } });
+    try {
+      const turn = runtime.runTurn({}, {
+        signal: controller.signal, requestSafariAccess: signal => { prompt = signal; return pending.promise; },
+      });
+      await client.startedTurn.promise;
+      await new Promise(setImmediate);
+      client.emit('request', safariRequest(7));
+      await new Promise(setImmediate);
+      assert.equal(prompt?.aborted, false);
+      if (end === 'complete') { finish(); await turn; }
+      else {
+        const stopped = assert.rejects(turn, error => error.name === 'AbortError' || /exit/.test(error.message));
+        if (end === 'abort') controller.abort();
+        else client.emit('exit', { code: 1 });
+        await stopped;
+      }
+      assert.equal(prompt.aborted, true);
+      pending.resolve(true);
+      await new Promise(setImmediate);
+      assert.equal(client.responses.some(r => r.result?.action === 'accept'), false);
+    } finally { await runtime.close(); }
+  }
+});

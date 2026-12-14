@@ -25,6 +25,12 @@ The picker expires after two minutes. Access ends on completion, cancellation, d
 
 No backend promises a second independent cursor or universal app support. The picker lists existing eligible windows. It does not launch apps. Browser work belongs in Cuppet's browser tools.
 
+## Safari with Codex on macOS
+
+When Codex's Computer Use plugin is available, ask for Safari in a new local Build message. Cuppet shows a native approval dialog naming the chat. **Allow for This Turn** lets Codex read and control Safari, including signed-in pages and other tabs. Stop the chat to end access early. Cancel is the default. Full Access cannot approve the prompt.
+
+This permission applies to Safari through the plugin. It leaves the window picker, browser extensions and macOS privacy permissions unchanged. Remote messages, queued messages, Plan mode and delegated agents cannot request it. Cuppet does not save the decision for future turns.
+
 ## Data and authority
 
 Electron main owns the picker process, native approval dialog, shortcut and indicator. Each process retains OS objects across the picker and grant. The renderer never gets an input or capture RPC. A separate local send path skips durable queueing, retries and chat rerouting. The provider cannot select or replace the target by supplying a PID, title or coordinates. Plan mode, Full Access, stored approvals, ordinary messages, queued turns and Cuppet delegates cannot create a grant.

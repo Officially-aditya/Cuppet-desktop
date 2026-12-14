@@ -29,6 +29,7 @@ import { antigravityWorkerConfiguration } from './providers/backends/antigravity
 import { TurnStore } from './turn-store.mjs';
 import { RunStateProjection } from './run-state-projection.mjs';
 import { listSessionEditedFiles } from './session-edited-files.mjs';
+import { localSafariPrompt } from './safari-approval.mjs';
 
 export class RuntimeService {
   #repositoryPrepared = new Set();
@@ -131,7 +132,14 @@ export class RuntimeService {
       case 'background.flush': return this.#flushBackground(params.sessionId);
       case 'background.prepare-repository': return this.#prepareRepositoryEnrichment(params);
       case 'session.mode.get': return { sessionId: params.sessionId, mode: this.#cognitive.mode(params.sessionId) };
-      case 'session.mode.set': if (params.mode !== 'build') this.#liveExecutions.get(params.sessionId)?.desktop?.close(); return this.#cognitive.setMode(params.sessionId, params.mode);
+      case 'session.mode.set': {
+        if (params.mode !== 'build') {
+          const execution = this.#liveExecutions.get(params.sessionId);
+          execution?.desktop?.close();
+          if (execution?.usingSafari) execution.controller.abort();
+        }
+        return this.#cognitive.setMode(params.sessionId, params.mode);
+      }
       case 'session.auto.get': { const session = this.requireSession(params.sessionId); return this.#permissions.autoStatus(session.id); }
       case 'session.auto.set': {
         const session = this.requireSession(params.sessionId);
@@ -521,6 +529,7 @@ export class RuntimeService {
     const execution = {
       controller,
       sharing,
+      requestSafariAccess: params[localSafariPrompt],
       sessionId: targetSessionId,
       assistantId: delivery.assistant.id,
       activeAssistantId: delivery.assistant.id,
@@ -624,7 +633,6 @@ export class RuntimeService {
   }
 
   async #steer(params) {
-    if (this.#liveExecutions.get(params.sessionId)?.sharing) throw new Error('Stop desktop use before steering.');
     const sessionId = String(params.sessionId ?? '');
     const text = typeof params.text === 'string' ? params.text.trim() : '';
     if (!sessionId) throw new Error('sessionId is required');
@@ -632,7 +640,10 @@ export class RuntimeService {
     this.requireSession(sessionId);
     const attachments = normalizeAttachments(params.attachments, { includeText: true });
     const live = this.#liveExecutions.get(sessionId);
+    if (live?.sharing || live?.usingSafari) throw new Error('Stop desktop use before steering.');
     if (live && !live.controller.signal.aborted) {
+      // A remote device can steer a turn. It cannot initiate app access.
+      live.requestSafariAccess = null;
       const item = { text, attachments, queuedAt: Date.now() };
       const nativeSteer = this.#tools.steer?.(sessionId, item);
       if (nativeSteer && await nativeSteer) {
@@ -726,8 +737,23 @@ export class RuntimeService {
         this.#emit({ type: 'context.compiled', sessionId, mode: compiled.mode, injected: compiled.injected || routedMessages.length !== compiled.messages.length, trimmed: compiled.trimmed, budgetTokens: compiled.budgetTokens ?? 0, tst: compiled.tst });
         const orchestrationEnabled = this.#cognitive.snapshot().orchestratorEnabled === true || process.env.CUPPET_ORCHESTRATOR === '1';
         const adapter = this.#providerFactory(orchestrationEnabled ? { ...provider, cuppetOrchestrationBridge: true } : provider ?? {});
+        const canAskForSafari = () => providerID === 'codex' && !desktop && !this.#closed && !signal.aborted &&
+          this.#liveExecutions.get(sessionId) === execution && execution?.requestSafariAccess && this.#cognitive.mode(sessionId) === 'build';
+        const requestSafariAccess = async promptSignal => {
+          if (!canAskForSafari() || promptSignal.aborted || execution.usingSafari) return false;
+          execution.usingSafari = true;
+          let approved = false;
+          try {
+            const answer = await execution.requestSafariAccess(sessionId, promptSignal);
+            approved = answer === true && !promptSignal.aborted && Boolean(canAskForSafari());
+            return approved;
+          } finally {
+            execution.usingSafari = approved;
+          }
+        };
         await this.#tools.run({
           adapter,
+          ...(canAskForSafari() ? { requestSafariAccess } : {}),
           messages: (continuation ? [...routedMessages, continuation] : routedMessages).map((msg) => ({
             role: msg.role,
             content: msg.content,

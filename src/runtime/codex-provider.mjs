@@ -119,6 +119,7 @@ export class CodexSessionRuntime {
       error: null,
       signal: hooks.signal,
       hooks,
+      safari: typeof hooks.requestSafariAccess === 'function' ? new AbortController() : null,
       abortListener: null,
       cancellation: null,
     };
@@ -138,11 +139,16 @@ export class CodexSessionRuntime {
         'Do not stop with an incomplete task or a partial fix. Address all stated requirements and validate relevant edge cases before declaring completion; passing the first available check is not sufficient.',
         'For implementation work, run meaningful tests against the full requirements before marking the task complete. Include boundary and failure cases that could disprove the fix, not only happy-path checks or tests tailored to pass the current code. Where practical, confirm new regression tests fail on the original code and pass with the fix; investigate failures rather than weakening the tests.',
       ];
+      // 'never' makes app-server decline app consent before it reaches us.
+      // Keep every other native approval category disabled.
+      const approvalPolicy = turn.safari ? { granular: {
+        sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true,
+      } } : 'never';
       const threadParams = this.#mask ? {
         // Masked: the model works in the project with Codex's own tools; every shell call and patch is
         // executed by Cuppet in the PreToolUse hook and Codex only replays the result.
         cwd: this.#projectRoot,
-        approvalPolicy: 'never',
+        approvalPolicy,
         sandbox: 'workspace-write',
         ephemeral: true,
         serviceName: 'Cuppet',
@@ -150,7 +156,7 @@ export class CodexSessionRuntime {
         dynamicTools,
       } : {
         cwd: SAFE_CODEX_CWD,
-        approvalPolicy: 'never',
+        approvalPolicy,
         sandbox: 'read-only',
         ephemeral: true,
         serviceName: 'Cuppet',
@@ -221,6 +227,7 @@ export class CodexSessionRuntime {
       }
       throw error;
     } finally {
+      turn.safari?.abort();
       this.#mask?.setExecutor(null);
       if (this.#mask && process.env.CUPPET_CODEX_MASK_STATS) {
         await appendFile(process.env.CUPPET_CODEX_MASK_STATS, `${JSON.stringify({ at: Date.now(), threadId: turn.threadId, ...this.#mask.stats })}\n`).catch(() => undefined);
@@ -236,6 +243,7 @@ export class CodexSessionRuntime {
     const client = this.#client;
     if (turn?.cancellation) return turn.cancellation;
     if (!turn || !client) return;
+    turn.safari?.abort();
     this.#client = null;
     if (this.#state !== 'closed') this.#state = 'idle';
     turn.cancellation = (async () => {
@@ -267,6 +275,16 @@ export class CodexSessionRuntime {
     client.on('request', (message) => {
       if (this.#client !== client) return;
       const turn = this.#activeTurn;
+      if (message.method === 'mcpServer/elicitation/request') {
+        void answerSafariRequest(turn, record(message.params)).then(approved => {
+          if (this.#client !== client) return;
+          const active = turn && this.#activeTurn === turn && !turn.safari?.signal.aborted && !turn.signal?.aborted;
+          client.respond(message.id, approved && active
+            ? { action: 'accept', content: {}, _meta: null }
+            : { action: 'cancel', content: null, _meta: null });
+        }).catch(() => {}); // The server may have closed while the dialog was open.
+        return;
+      }
       if (!turn) {
         client.respondError(message.id, 'Codex requested a tool outside an active Cuppet turn.');
         return;
@@ -334,6 +352,7 @@ export class CodexSessionRuntime {
         if (turn.threadId && completedThreadId && completedThreadId !== turn.threadId) return;
         if (turn.turnId && completedTurnId && completedTurnId !== turn.turnId) return;
         const status = String(completedTurn.status ?? params.status ?? 'completed');
+        turn.safari?.abort();
         const legacyUsage = normalizeUsage(completedTurn.usage ?? params.usage);
         void notifyObserver(turn.hooks.onActivity, providerActivity('activity.status', {
           phase: 'turn',
@@ -359,6 +378,30 @@ export function codexSessionSelection(configuration = {}) {
     model: safeText(primary.modelID || source.model || source.modelID, 240) || null,
     effort: reasoningEffort(source.primaryEffort || primary.variant) || null,
   });
+}
+
+async function answerSafariRequest(turn, params) {
+  if (!turn?.safari || turn.safari.signal.aborted || turn.signal?.aborted ||
+      !turn.threadId || !turn.turnId || params.threadId !== turn.threadId || params.turnId !== turn.turnId) return false;
+  // Match the native Computer Use application form by identity, never by
+  // free-form prompt text. Do not answer browser, audio or data-entry forms.
+  const meta = params._meta;
+  const schema = params.requestedSchema;
+  if (params.serverName !== 'cua_repl' || params.environmentId != null || params.mode !== 'form' ||
+      meta?.codex_approval_kind !== 'mcp_tool_call' || meta.connector_id !== 'computer-use' ||
+      meta.tool_params?.app !== 'com.apple.Safari' || Object.keys(meta.tool_params).length !== 1 ||
+      schema?.type !== 'object' || !schema.properties || typeof schema.properties !== 'object' ||
+      Array.isArray(schema.properties) || Object.keys(schema.properties).length ||
+      (schema.required != null && (!Array.isArray(schema.required) || schema.required.length))) return false;
+
+  // Several actions can ask for the same app concurrently. Share only this
+  // turn's decision and never ask Codex to persist it to the user's profile.
+  try {
+    const ask = () => turn.hooks.requestSafariAccess(turn.safari.signal);
+    const reusable = Array.isArray(meta.persist) && meta.persist.includes('session');
+    const decision = reusable ? (turn.safariDecision ??= Promise.resolve().then(ask)) : ask();
+    return (await decision) === true;
+  } catch { return false; }
 }
 
 async function handleServerRequest({ client, message, executeTool, signal }) {

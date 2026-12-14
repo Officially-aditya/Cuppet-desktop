@@ -68,7 +68,7 @@ export class ToolRuntime {
     return [...(desktop?.definitions() ?? []), ...tools.filter(t => !isDesktopTool(t.function?.name ?? t.name))];
   }
 
-  async run({ adapter, desktop = null, messages, sessionId, projectId = null, projectRoot = null, integrations = [], mode = 'build', signal, onDelta, onPaths = async () => {}, onValidation = async () => {}, getAssistantMessageId = null, delegate = null, onToolCall = () => {}, takeBackgroundContext = () => '', nativeAgentInstructions = false }) {
+  async run({ adapter, desktop = null, requestSafariAccess, messages, sessionId, projectId = null, projectRoot = null, integrations = [], mode = 'build', signal, onDelta, onPaths = async () => {}, onValidation = async () => {}, getAssistantMessageId = null, delegate = null, onToolCall = () => {}, takeBackgroundContext = () => '', nativeAgentInstructions = false }) {
     if (mode !== 'build' || desktop?.sessionId !== sessionId) desktop = null;
     let resolvedProjectId = projectId;
     let resolvedProjectRoot = projectRoot;
@@ -124,6 +124,7 @@ export class ToolRuntime {
           getTools: () => this.definitions({ projectRoot: resolvedProjectRoot, integrations, desktop, delegation: Boolean(delegate) }),
           projectRoot: resolvedProjectRoot,
           executeTool,
+          ...(mode === 'build' && !desktop && requestSafariAccess ? { requestSafariAccess } : {}),
           requestAgentPermission: async (request) => {
             // The ACP approval forwards the call to Cuppet, which applies its tool permissions during execution.
             if (isDesktopTool(request?.cuppetMcpTool)) {

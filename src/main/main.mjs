@@ -1,4 +1,5 @@
 import { DesktopController } from './desktop-use-controller.mjs';
+import { SafariApprovalDialog } from './safari-approval.mjs';
 import { showDesktopIndicator } from './desktop-indicator.mjs';
 import { app, globalShortcut, powerMonitor, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell, WebContentsView } from 'electron';
 import { realpath } from 'node:fs/promises';
@@ -108,6 +109,7 @@ function syncMcpConfig() {
   return runtime.request('integration.mcp.sync', { servers: mcpSettings.runtimeValue().servers });
 }
 
+const safariApproval = new SafariApprovalDialog();
 let desktop;
 async function bootstrap() {
   const userData = app.getPath('userData');
@@ -135,10 +137,26 @@ async function bootstrap() {
     shortcut: globalShortcut,
     notify: state => mainWindow?.webContents.send('cuppet:desktop:state', state),
   });
-  for (const event of ['lock-screen', 'suspend', 'user-did-resign-active']) powerMonitor.on(event, () => desktop.stop());
-  runtime.on('exit', () => desktop.stop(undefined, false));
+  for (const event of ['lock-screen', 'suspend', 'user-did-resign-active']) powerMonitor.on(event, () => {
+    safariApproval.cancel();
+    desktop.stop();
+  });
+  runtime.on('exit', () => {
+    safariApproval.cancel();
+    desktop.stop(undefined, false);
+  });
   const syncProviderConfig = () => runtime.request('provider.config.sync', { provider: settings.runtimeValue() });
   runtime.on('event', (event) => {
+    if (event?.type === 'safari-approval.cancel') {
+      safariApproval.cancel(event.requestId);
+      return;
+    }
+    if (event?.type === 'safari-approval.request') {
+      void safariApproval.ask(event, mainWindow, dialog)
+        .then(approved => runtime.request('safari-approval.respond', { requestId: event.requestId, approved }))
+        .catch(() => undefined);
+      return;
+    }
     if (event?.type?.startsWith('desktop.')) {
       void desktop.handle(event);
       return;
@@ -635,14 +653,17 @@ function createWindow() {
     return { action: 'deny' };
   });
   // Browser tab pages sit above the renderer; a reloading renderer must not leave one showing.
-  mainWindow.webContents.on('render-process-gone', () => desktop.stop());
-  mainWindow.webContents.on('did-start-loading', () => desktop.stop());
+  for (const event of ['render-process-gone', 'did-start-loading']) mainWindow.webContents.on(event, () => {
+    safariApproval.cancel();
+    desktop.stop();
+  });
   mainWindow.webContents.on('did-start-loading', () => browserPanes.hide());
   // Folder watchers belong to the page that asked for them; a reloaded page asks again.
   mainWindow.webContents.on('did-navigate', () => projectWatchers.closeAll());
   mainWindow.loadFile(join(here, '..', '..', 'dist-renderer', 'index.html'));
   mainWindow.once('ready-to-show', () => mainWindow?.show());
   mainWindow.on('closed', () => {
+    safariApproval.cancel();
     desktop.stop();
     browserPanes.destroyAll();
     projectWatchers.closeAll();
@@ -657,6 +678,7 @@ function createWindow() {
 const isQuitting = installRuntimeQuit(app, {
   getRuntime: () => runtime,
   dispose() {
+    safariApproval.cancel();
     desktop?.stop();
     attention.dispose();
     windowAppearance?.dispose();
