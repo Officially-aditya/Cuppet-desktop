@@ -34,7 +34,10 @@ process.env.CUPPET_DATA_DIR ??= dataDir;
 const databasePath = join(dataDir, 'conversations.sqlite3');
 const MAX_QUEUED_TURNS = 16;
 
-const write = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const supervised = typeof process.send === 'function';
+const write = (value) => {
+  if (!supervised || process.connected) process.stdout.write(`${JSON.stringify(value)}\n`);
+};
 let remote;
 let currentProviderConfig = null;
 const purgingSessions = new Set();
@@ -450,8 +453,6 @@ async function drainQueued(ownerSessionId) {
   }
 }
 
-write({ kind: 'event', event: { type: 'runtime.ready', databasePath } });
-
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on('line', async (line) => {
   if (!line.trim()) return;
@@ -472,8 +473,18 @@ input.on('line', async (line) => {
 });
 
 let closing;
+let parentLost = false;
+function onParentLost() {
+  if (parentLost) return;
+  parentLost = true;
+  // There is no supervisor left to enforce the deadline if service.close stalls.
+  setTimeout(() => process.kill(process.pid, 'SIGKILL'), 4_000);
+  void shutdown();
+}
+
 async function shutdown() {
   if (closing) return closing;
+  input.close();
   clearInterval(purgeTimer);
   providerAuth.close();
   closing = remote.close().catch(() => undefined)
@@ -481,12 +492,27 @@ async function shutdown() {
     .then(() => closeProviderUsageLedger()).catch(() => undefined)
     .then(() => turnStore.close()).catch(() => undefined)
     .then(() => localState.close()).catch(() => undefined)
-    .finally(() => process.exit(0));
+    .finally(() => {
+      // Even process.exit can hang joining native workers. After closing stores
+      // and services, bypass that join only when the desktop has disappeared.
+      if (parentLost || (supervised && (!process.connected || process.ppid === 1))) {
+        process.kill(process.pid, 'SIGKILL');
+      } else {
+        process.exit(0);
+      }
+    });
   return closing;
 }
 process.on('SIGTERM', () => void shutdown());
 process.on('SIGINT', () => void shutdown());
 process.stdin.on('end', () => void shutdown());
+if (supervised) {
+  process.once('disconnect', onParentLost);
+  input.on('error', onParentLost);
+  process.stdout.on('error', onParentLost);
+  if (!process.connected) onParentLost();
+}
+if (!closing) write({ kind: 'event', event: { type: 'runtime.ready', databasePath } });
 
 function boundedProvider(value) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};

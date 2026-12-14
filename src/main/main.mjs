@@ -5,6 +5,8 @@ import { realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RuntimeClient } from './runtime-client.mjs';
+import { installRuntimeQuit } from './runtime-quit.mjs';
+import { cleanupStaleRuntimes } from './stale-runtimes.mjs';
 import { ProviderSettingsStore } from './provider-settings.mjs';
 import { McpSettingsStore } from './mcp-settings.mjs';
 import { providerPreset } from './provider-presets.mjs';
@@ -115,8 +117,12 @@ async function bootstrap() {
   await settings.load();
   mcpSettings = new McpSettingsStore(join(userData, 'mcp-servers.json'), { safeStorage });
   await mcpSettings.load();
+  if (isQuitting()) return;
+  const entry = join(here, '..', 'runtime', 'main.mjs');
+  await cleanupStaleRuntimes({ entry, dataDir: runtimeDataDir });
+  if (isQuitting()) return;
   runtime = new RuntimeClient({
-    entry: join(here, '..', 'runtime', 'main.mjs'),
+    entry,
     dataDir: runtimeDataDir,
     environment: { CUPPET_USER_DATA_DIR: userData },
   });
@@ -151,7 +157,9 @@ async function bootstrap() {
     attention.handle(event);
     mainWindow?.webContents.send('cuppet:event', event);
   });
-  runtime.on('exit', (info) => mainWindow?.webContents.send('cuppet:event', { type: 'runtime.error', message: `Runtime exited unexpectedly${info?.code !== null ? ` (code ${info.code})` : ''}` }));
+  runtime.on('exit', (info) => {
+    if (!info.expected) mainWindow?.webContents.send('cuppet:event', { type: 'runtime.error', message: `Runtime exited unexpectedly${info.code !== null ? ` (code ${info.code})` : ''}` });
+  });
   runtime.on('recovered', () => {
     void syncProviderConfig().then(() => runtime.request('remote.resume')).catch(() => undefined);
     void syncMcpConfig().catch(() => undefined);
@@ -161,6 +169,7 @@ async function bootstrap() {
   await syncProviderConfig().catch(() => undefined);
   // Returns as soon as the configuration is applied; enabled servers start in the background.
   await syncMcpConfig().catch(() => undefined);
+  if (isQuitting()) return;
   void runtime.request('remote.resume').catch(() => undefined);
   terminals = new ProjectTerminalManager({ request: (method, params) => runtime.request(method, params) });
   registerIpc();
@@ -645,7 +654,19 @@ function createWindow() {
   installMenu();
 }
 
-app.whenReady().then(bootstrap).catch((error) => { console.error(error); app.quit(); });
-app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0 && runtime) createWindow(); });
+const isQuitting = installRuntimeQuit(app, {
+  getRuntime: () => runtime,
+  dispose() {
+    desktop?.stop();
+    attention.dispose();
+    windowAppearance?.dispose();
+    terminals?.stopAll();
+  },
+});
+app.whenReady().then(bootstrap).catch((error) => {
+  if (isQuitting()) return;
+  console.error(error);
+  app.quit();
+});
+app.on('activate', () => { if (!isQuitting() && BrowserWindow.getAllWindows().length === 0 && runtime) createWindow(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { desktop?.stop(); attention.dispose(); windowAppearance?.dispose(); terminals?.stopAll(); void runtime?.stop(); });

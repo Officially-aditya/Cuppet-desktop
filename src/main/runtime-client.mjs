@@ -1,8 +1,10 @@
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runtimeArguments } from './stale-runtimes.mjs';
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 12_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -17,6 +19,7 @@ const DEFAULT_HEALTH_PROBE_TIMEOUT_MS = 2_500;
 const DEFAULT_RESTART_DELAYS_MS = [0, 250, 1_000];
 const GRACEFUL_SHUTDOWN_MS = 3_000;
 const TERMINATE_SHUTDOWN_MS = 1_000;
+const KILL_SHUTDOWN_MS = 500;
 const SAFE_RETRY_METHODS = new Set([
   'health',
   'status',
@@ -67,10 +70,14 @@ export class RuntimeClient extends EventEmitter {
   #readyEvent;
   #startPromise;
   #recoveryPromise;
-  #shouldRun = false;
+  #lifetime;
   #hasStarted = false;
   #lastActivityAt = 0;
-  #expectedExits = new WeakSet();
+  #retirements = new WeakMap();
+
+  get #shouldRun() {
+    return this.#lifetime && !this.#lifetime.signal.aborted;
+  }
 
   constructor({
     entry,
@@ -97,15 +104,13 @@ export class RuntimeClient extends EventEmitter {
   }
 
   async start() {
-    this.#shouldRun = true;
+    if (!this.#shouldRun) this.#lifetime = new AbortController();
     return this.#ensureStarted();
   }
 
   async #ensureStarted() {
     if (this.#child?.stdin.writable && this.#readyEvent) return this.#readyEvent;
     if (this.#startPromise) return this.#startPromise;
-    if (this.#child) await this.#retireChild(this.#child);
-
     const startPromise = this.#spawnAndWait();
     this.#startPromise = startPromise;
     try {
@@ -116,13 +121,15 @@ export class RuntimeClient extends EventEmitter {
   }
 
   async #spawnAndWait() {
+    if (this.#child) await this.#retireChild(this.#child);
     await mkdir(this.#dataDir, { recursive: true });
+    if (!this.#shouldRun) throw runtimeUnavailableError();
     this.#readyEvent = undefined;
     this.#stderr = '';
     const resourceEnvironment = typeof process.resourcesPath === 'string' && process.resourcesPath
       ? { CUPPET_RESOURCES_PATH: process.resourcesPath }
       : {};
-    const child = spawn(this.#execPath, [this.#entry], {
+    const child = spawn(this.#execPath, runtimeArguments(this.#entry, this.#dataDir), {
       env: {
         ...process.env,
         ...resourceEnvironment,
@@ -130,13 +137,16 @@ export class RuntimeClient extends EventEmitter {
         ELECTRON_RUN_AS_NODE: '1',
         CUPPET_DATA_DIR: this.#dataDir,
       },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      // A dedicated IPC channel closes on parent death, independently of stdin.
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
     });
     this.#child = child;
 
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on('line', (line) => this.#handleLine(line));
+    lines.on('line', (line) => {
+      if (this.#child === child && !this.#retirements.has(child)) this.#handleLine(line);
+    });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
       this.#stderr = `${this.#stderr}${chunk}`.slice(-8_000);
@@ -144,12 +154,12 @@ export class RuntimeClient extends EventEmitter {
     });
     child.stdin.on('error', (error) => {
       this.emit('error', error);
-      if (this.#child === child && this.#shouldRun && this.#hasStarted) {
+      if (this.#child === child && !this.#retirements.has(child) && this.#shouldRun && this.#hasStarted) {
         void this.#beginRecovery('runtime pipe became unavailable', { replaceCurrent: true }).catch(() => undefined);
       }
     });
     child.once('exit', (code, signal) => {
-      const expected = this.#expectedExits.delete(child) || !this.#shouldRun;
+      const expected = this.#retirements.has(child) || !this.#shouldRun;
       const reason = `Cuppet runtime exited (${code ?? 'null'}${signal ? `, ${signal}` : ''})`;
       for (const pending of this.#pending.values()) pending.reject(runtimeError(reason, 'CUPPET_RUNTIME_EXITED'));
       this.#pending.clear();
@@ -211,6 +221,7 @@ export class RuntimeClient extends EventEmitter {
   }
 
   async request(method, params = {}, timeoutMs = runtimeRequestTimeoutMs(method)) {
+    if (!this.#shouldRun) throw runtimeUnavailableError();
     const requestId = randomUUID();
     if (this.#recoveryPromise) await this.#recoveryPromise;
     if (!this.#child?.stdin.writable || !this.#readyEvent) {
@@ -294,13 +305,13 @@ export class RuntimeClient extends EventEmitter {
   async #recover(reason, replaceCurrent) {
     this.emit('event', { type: 'runtime.recovering', reason });
     this.emit('recovering', { reason });
-    if (replaceCurrent && this.#child) await this.#retireChild(this.#child).catch(() => undefined);
+    if (replaceCurrent && this.#child) await this.#retireChild(this.#child);
 
     let lastError;
     for (let index = 0; index < this.#restartDelaysMs.length; index += 1) {
       if (!this.#shouldRun) throw runtimeUnavailableError();
       const delayMs = this.#restartDelaysMs[index];
-      if (delayMs > 0) await delay(delayMs);
+      if (delayMs > 0) await delay(delayMs, undefined, { signal: this.#lifetime.signal }).catch(() => undefined);
       if (!this.#shouldRun) throw runtimeUnavailableError();
       try {
         await this.#ensureStarted();
@@ -309,6 +320,7 @@ export class RuntimeClient extends EventEmitter {
         this.emit('recovered', event);
         return event;
       } catch (error) {
+        if (!this.#shouldRun) throw runtimeUnavailableError();
         lastError = error;
       }
     }
@@ -321,30 +333,26 @@ export class RuntimeClient extends EventEmitter {
   }
 
   async stop() {
-    this.#shouldRun = false;
+    this.#lifetime?.abort();
+    // Interrupt startup immediately, including a child already retiring for recovery.
+    await this.#retireChild(this.#child);
     if (this.#recoveryPromise) await this.#recoveryPromise.catch(() => undefined);
     if (this.#startPromise) await this.#startPromise.catch(() => undefined);
+  }
+
+  forceStop() {
+    this.#lifetime?.abort();
     const child = this.#child;
-    if (!child) return;
-    await this.#retireChild(child);
+    if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
 
   async #retireChild(child) {
-    if (!child) return;
-    this.#expectedExits.add(child);
-    if (this.#child === child) {
-      this.#child = undefined;
-      this.#readyEvent = undefined;
-    }
-    if (child.exitCode !== null || child.signalCode !== null) return;
-
-    const gracefulExit = once(child, 'exit').then(() => true).catch(() => true);
-    if (child.stdin.writable) child.stdin.end();
-    if (await settleBefore(gracefulExit, GRACEFUL_SHUTDOWN_MS)) return;
-
-    if (child.exitCode === null) child.kill('SIGTERM');
-    if (await settleBefore(gracefulExit, TERMINATE_SHUTDOWN_MS)) return;
-    if (child.exitCode === null) child.kill('SIGKILL');
+    if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+    if (this.#retirements.has(child)) return this.#retirements.get(child);
+    this.#readyEvent = undefined;
+    const retirement = retire(child);
+    this.#retirements.set(child, retirement);
+    return retirement;
   }
 
   #handleLine(line) {
@@ -386,13 +394,28 @@ function isRuntimeInterruption(error) {
   return error?.code === 'CUPPET_RUNTIME_UNAVAILABLE' || error?.code === 'CUPPET_RUNTIME_EXITED';
 }
 
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function retire(child) {
+  // A failed write or signal is not proof of exit. Keep supervising until exit
+  // is observed, including after SIGKILL, and clear each unused timeout.
+  if (child.stdin.writable) child.stdin.end();
+  if (await waitForExit(child, GRACEFUL_SHUTDOWN_MS)) return;
+  child.kill('SIGTERM');
+  if (await waitForExit(child, TERMINATE_SHUTDOWN_MS)) return;
+  child.kill('SIGKILL');
+  if (!await waitForExit(child, KILL_SHUTDOWN_MS)) throw new Error('Cuppet runtime did not exit after SIGKILL');
 }
 
-async function settleBefore(promise, timeoutMs) {
-  return Promise.race([
-    promise,
-    new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-  ]);
+function waitForExit(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      child.off('exit', exited);
+      resolve(false);
+    }, timeoutMs);
+    const exited = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once('exit', exited);
+  });
 }
