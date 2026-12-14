@@ -120,6 +120,7 @@ export class CodexSessionRuntime {
       signal: hooks.signal,
       hooks,
       safari: typeof hooks.requestSafariAccess === 'function' ? new AbortController() : null,
+      usedComputerUse: false,
       abortListener: null,
       cancellation: null,
     };
@@ -229,6 +230,13 @@ export class CodexSessionRuntime {
     } finally {
       turn.safari?.abort();
       this.#mask?.setExecutor(null);
+      // The app-server keeps Computer Use helpers alive across ephemeral
+      // threads. Closing the prompt alone doesn't release their capture.
+      if (turn.usedComputerUse && this.#client === client) {
+        this.#client = null;
+        await client.close().catch(() => undefined);
+        if (this.#state !== 'closed') this.#state = 'idle';
+      }
       if (this.#mask && process.env.CUPPET_CODEX_MASK_STATS) {
         await appendFile(process.env.CUPPET_CODEX_MASK_STATS, `${JSON.stringify({ at: Date.now(), threadId: turn.threadId, ...this.#mask.stats })}\n`).catch(() => undefined);
       }
@@ -276,7 +284,9 @@ export class CodexSessionRuntime {
       if (this.#client !== client) return;
       const turn = this.#activeTurn;
       if (message.method === 'mcpServer/elicitation/request') {
-        void answerSafariRequest(turn, record(message.params)).then(approved => {
+        const params = record(message.params);
+        if (params.serverName === 'cua_repl' && matchesTurn(turn, params)) turn.usedComputerUse = true;
+        void answerSafariRequest(turn, params).then(approved => {
           if (this.#client !== client) return;
           const active = turn && this.#activeTurn === turn && !turn.safari?.signal.aborted && !turn.signal?.aborted;
           client.respond(message.id, approved && active
@@ -307,6 +317,11 @@ export class CodexSessionRuntime {
       if (!turn?.threadId) return;
       const params = record(message.params);
       if (this.#mask && message.method === 'item/completed') this.#mask.observeItem(record(params.item));
+      // A previously authorized tool call can run without an elicitation.
+      if ((message.method === 'item/started' || message.method === 'item/completed') &&
+          params.item?.type === 'mcpToolCall' && params.item.server === 'cua_repl' && matchesTurn(turn, params)) {
+        turn.usedComputerUse = true;
+      }
       if (message.method === 'error' && params.willRetry === false) {
         if (params.threadId && String(params.threadId) !== turn.threadId) return;
         if (turn.turnId && params.turnId && String(params.turnId) !== turn.turnId) return;
@@ -378,6 +393,11 @@ export function codexSessionSelection(configuration = {}) {
     model: safeText(primary.modelID || source.model || source.modelID, 240) || null,
     effort: reasoningEffort(source.primaryEffort || primary.variant) || null,
   });
+}
+
+function matchesTurn(turn, params) {
+  // Notifications can precede the turn/start response.
+  return turn?.threadId && params.threadId === turn.threadId && (!turn.turnId || params.turnId === turn.turnId);
 }
 
 async function answerSafariRequest(turn, params) {

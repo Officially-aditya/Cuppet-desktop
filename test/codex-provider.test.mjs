@@ -488,11 +488,10 @@ function safariRequest(id, changes = {}) {
 }
 
 test('managed Codex forwards only Safari approvals for this parent turn', async () => {
-  const client = new FakeCodexClient({ toolCall: false });
-  const finish = client.finish.bind(client);
+  let client;
   const prompts = [];
   const runtime = new JournaledToolRuntime({ journal: null });
-  const adapter = new CodexSubscriptionProvider({ providerID: 'codex', codexLaunch: { command: 'fake' }, clientFactory: () => client });
+  const adapter = new CodexSubscriptionProvider({ providerID: 'codex', codexLaunch: { command: 'fake' }, clientFactory: createClient });
   const run = decision => runtime.run({
     adapter, sessionId: 'safari-chat', messages: [{ role: 'user', content: 'Inspect Safari' }],
     onDelta: () => {}, requestSafariAccess: async signal => { prompts.push(signal); return decision; },
@@ -509,15 +508,20 @@ test('managed Codex forwards only Safari approvals for this parent turn', async 
     { requestedSchema: { type: 'object', properties: { password: { type: 'string' } } } },
     { requestedSchema: { type: 'object', properties: {}, required: ['other'] } },
   ];
-  client.finish = () => setImmediate(() => {
-    client.emit('request', safariRequest(0));
-    client.emit('request', safariRequest(1));
-    client.emit('request', safariRequest(90, { environmentId: null }));
-    client.emit('request', safariRequest(91, { environmentId: undefined }));
-    invalid.forEach((changes, i) => client.emit('request', safariRequest(i + 2, changes)));
-    client.emit('request', { id: 99, method: 'item/commandExecution/requestApproval', params: {} });
-    setImmediate(finish);
-  });
+  function createClient() {
+    client = new FakeCodexClient({ toolCall: false });
+    const finish = client.finish.bind(client);
+    client.finish = () => setImmediate(() => {
+      client.emit('request', safariRequest(0));
+      client.emit('request', safariRequest(1));
+      client.emit('request', safariRequest(90, { environmentId: null }));
+      client.emit('request', safariRequest(91, { environmentId: undefined }));
+      invalid.forEach((changes, i) => client.emit('request', safariRequest(i + 2, changes)));
+      client.emit('request', { id: 99, method: 'item/commandExecution/requestApproval', params: {} });
+      setImmediate(finish);
+    });
+    return client;
+  }
   try {
     await run(true);
     assert.deepEqual(client.threadParams.approvalPolicy, { granular: {
@@ -529,8 +533,11 @@ test('managed Codex forwards only Safari approvals for this parent turn', async 
     for (const id of [0, 1, 90, 91]) assert.deepEqual(reply(id), { action: 'accept', content: {}, _meta: null });
     invalid.forEach((_, i) => assert.equal(reply(i + 2).action, 'cancel'));
     assert.deepEqual(reply(99), { decision: 'decline' });
-    client.responses.length = 0;
+    const approvedClient = client;
+    assert.equal(approvedClient.closeCount, 1, 'release Computer Use before returning the result');
     await run(false);
+    assert.notEqual(client, approvedClient);
+    assert.equal(approvedClient.closeCount, 1);
     assert.equal(prompts.length, 2);
     assert.equal(reply(0).action, 'cancel');
     assert.equal(reply(1).action, 'cancel');
@@ -568,4 +575,51 @@ test('a pending Safari prompt is invalidated on completion, cancellation or serv
       assert.equal(client.responses.some(r => r.result?.action === 'accept'), false);
     } finally { await runtime.close(); }
   }
+});
+
+test('Computer Use without a prompt releases its server on every terminal status', { timeout: 5000 }, async () => {
+  for (const end of ['completed', 'failed', 'interrupted', 'abort']) {
+    const client = new FakeCodexClient({ toolCall: false });
+    const runtime = new CodexSessionRuntime({ configuration: { codexLaunch: { command: 'fake' }, clientFactory: () => client } });
+    const controller = new AbortController();
+    const close = client.close.bind(client);
+    client.close = async () => { await new Promise(setImmediate); await close(); };
+    client.finish = () => {};
+    try {
+      const turn = runtime.runTurn({}, { signal: controller.signal });
+      await client.startedTurn.promise;
+      await new Promise(setImmediate);
+      const params = { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'mcpToolCall', server: 'cua_repl', tool: 'js' } };
+      client.emit('notification', { method: end === 'completed' ? 'item/completed' : 'item/started', params });
+      assert.equal(client.closeCount, 0);
+      if (end === 'abort') controller.abort();
+      else client.emit('notification', { method: 'turn/completed', params: {
+        threadId: 'thread-1', turn: { id: 'turn-1', status: end, error: { message: 'tool failed' } },
+      } });
+      if (end === 'completed') await turn;
+      else await assert.rejects(turn, end === 'failed' ? /tool failed/ : { name: 'AbortError' });
+      assert.equal(client.closeCount, 1, end);
+      assert.deepEqual(runtime.snapshot(), { state: 'idle', active: false });
+    } finally { await runtime.close(); }
+    assert.equal(client.closeCount, 1);
+  }
+});
+
+test('unused Safari access, unrelated tools and stale events keep the regular Codex server warm', async () => {
+  const client = new FakeCodexClient({ toolCall: false });
+  const runtime = new CodexSessionRuntime({ configuration: { codexLaunch: { command: 'fake' }, clientFactory: () => client } });
+  const finish = client.finish.bind(client);
+  client.finish = () => setImmediate(() => {
+    const item = { type: 'mcpToolCall', server: 'cua_repl', tool: 'js' };
+    for (const changes of [{ threadId: 'other' }, { turnId: 'old' }, { item: { ...item, server: 'other' } }]) {
+      client.emit('notification', { method: 'item/started', params: { threadId: 'thread-1', turnId: 'turn-1', item, ...changes } });
+    }
+    client.emit('request', safariRequest(1, { turnId: 'old' }));
+    finish();
+  });
+  try {
+    for (let i = 0; i < 2; i++) await runtime.runTurn({}, { requestSafariAccess: async () => false });
+    assert.equal(client.startCount, 1);
+    assert.equal(client.closeCount, 0);
+  } finally { await runtime.close(); }
 });
