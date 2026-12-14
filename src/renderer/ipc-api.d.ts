@@ -2,6 +2,16 @@
 import type * as Types from './types';
 
 export type CuppetApi = {
+  desktop: {
+    state: () => Promise<Types.DesktopStatus>;
+    enable: (enabled: boolean) => Promise<Types.DesktopStatus>;
+    status: () => Promise<Types.DesktopStatus>;
+    permission: (screen: boolean) => Promise<Types.DesktopStatus>;
+    list: () => Promise<{ selection: string; windows: string[]; images: boolean }>;
+    stop: () => Promise<void>;
+    send: (sessionId: string, text: string, attachments: Types.Attachment[], choice: Record<string, unknown>) => Promise<any>;
+    onState: (callback: (event: Types.DesktopStatus) => void) => () => void;
+  };
   health: () => Promise<any>;
   usage: {
     summary: () => Promise<Types.TokenUsageSummary>;

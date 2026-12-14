@@ -3,6 +3,13 @@
 const method = (channel, args = [], result = 'any') => ({ channel: 'cuppet:' + channel, args, result });
 
 export const IPC_METHODS = {
+  'desktop.state': method('desktop:state:get', [], 'Types.DesktopStatus'),
+  'desktop.enable': method('desktop:enable', [['enabled', 'boolean']], 'Types.DesktopStatus'),
+  'desktop.status': method('desktop:status', [], 'Types.DesktopStatus'),
+  'desktop.permission': method('desktop:permission', [['screen', 'boolean']], 'Types.DesktopStatus'),
+  'desktop.list': method('desktop:list', [], '{ selection: string; windows: string[]; images: boolean }'),
+  'desktop.stop': method('desktop:stop', [], 'void'),
+  'desktop.send': method('desktop:send', [['sessionId', 'id'], ['text', 'text'], ['attachments', 'attachments'], ['choice', 'object']]),
   health: method('health'),
   'usage.summary': method('usage:summary', [], 'Types.TokenUsageSummary'),
   'usage.plan': method('usage:plan', [['providerID', 'id']], 'Types.ProviderPlanUsage'),
@@ -120,6 +127,7 @@ export const IPC_METHODS = {
 };
 
 export const IPC_EVENTS = {
+  'desktop.onState': { channel: 'cuppet:desktop:state', type: 'Types.DesktopStatus' },
   onEvent: { channel: 'cuppet:event', type: 'Types.RuntimeEvent' },
   'terminal.onEvent': { channel: 'cuppet:terminal:event', type: 'Types.TerminalEvent' },
   'browser.onState': { channel: 'cuppet:browser:state', type: 'Types.BrowserPaneState' },

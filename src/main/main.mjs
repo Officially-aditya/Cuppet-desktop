@@ -1,4 +1,6 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell, WebContentsView } from 'electron';
+import { DesktopController } from './desktop-use-controller.mjs';
+import { showDesktopIndicator } from './desktop-indicator.mjs';
+import { app, globalShortcut, powerMonitor, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell, WebContentsView } from 'electron';
 import { realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -104,6 +106,7 @@ function syncMcpConfig() {
   return runtime.request('integration.mcp.sync', { servers: mcpSettings.runtimeValue().servers });
 }
 
+let desktop;
 async function bootstrap() {
   const userData = app.getPath('userData');
   windowAppearance = await createWindowAppearance({ nativeTheme, path: join(userData, 'appearance.json'), getWindow: () => mainWindow, isMac: process.platform === 'darwin' });
@@ -117,8 +120,24 @@ async function bootstrap() {
     dataDir: runtimeDataDir,
     environment: { CUPPET_USER_DATA_DIR: userData },
   });
+  desktop = new DesktopController({
+    root: app.isPackaged ? process.resourcesPath : join(here, '../../vendor'),
+    request: (method, params) => runtime.request(method, params),
+    provider: () => settings.runtimeValue(),
+    confirm: async options => Boolean(mainWindow?.isFocused()) && (await dialog.showMessageBox(mainWindow, options)).response === 1,
+    indicator: showDesktopIndicator,
+    shortcut: globalShortcut,
+    notify: state => mainWindow?.webContents.send('cuppet:desktop:state', state),
+  });
+  for (const event of ['lock-screen', 'suspend', 'user-did-resign-active']) powerMonitor.on(event, () => desktop.stop());
+  runtime.on('exit', () => desktop.stop(undefined, false));
   const syncProviderConfig = () => runtime.request('provider.config.sync', { provider: settings.runtimeValue() });
   runtime.on('event', (event) => {
+    if (event?.type?.startsWith('desktop.')) {
+      void desktop.handle(event);
+      return;
+    }
+    if (event?.type === 'run.finished') desktop.stopSession(event.sessionId);
     // The agent driving a Browser tab page. Answered here; the renderer only hears about it through browser activity.
     if (event?.type === 'app-browser.request') {
       void answerAgentBrowser(event);
@@ -155,6 +174,16 @@ async function bootstrap() {
 function registerIpc() {
   const handle = createIpcRegistrar({ ipcMain, getWindow: () => mainWindow, rendererUrl: new URL('../../dist-renderer/index.html', import.meta.url).href });
   const request = (method, params) => runtime.request(method, params);
+  handle('desktop.state', () => desktop.state());
+  handle('desktop.enable', (_event, enabled) => desktop.enable(enabled));
+  handle('desktop.status', () => desktop.status());
+  handle('desktop.permission', (_event, screen) => desktop.status(screen ? 'screen' : 'accessibility'));
+  handle('desktop.list', () => desktop.list());
+  handle('desktop.stop', () => desktop.stop());
+  handle('desktop.send', (_event, sessionId, text, attachments, choice) => {
+    if (text.trim().startsWith('/')) throw new Error('Desktop use requires a message.');
+    return desktop.send({ sessionId, text, attachments: validateAttachments(attachments), provider: settings.runtimeValue() }, choice);
+  });
   handle('health', () => request('health'));
   handle('usage.summary', () => request('usage.summary'));
   handle('usage.plan', (_event, providerID) => {
@@ -241,7 +270,7 @@ function registerIpc() {
   handle('sessions.continue', (_event, sessionId, messageId) => request('session.send', {
     sessionId, continueMessageId: messageId, provider: settings.runtimeValue(),
   }));
-  handle('sessions.stop', (_event, sessionId) => request('session.stop', { sessionId }));
+  handle('sessions.stop', (_event, sessionId) => { desktop.stopSession(sessionId); return request('session.stop', { sessionId }); });
   handle('sessions.undoStatus', (_event, sessionId) => request('session.undo.status', { sessionId: boundedId(sessionId) }));
   handle('sessions.undo', (_event, sessionId) => request('session.undo', { sessionId: boundedId(sessionId) }));
   handle('sessions.queueList', (_event, sessionId) => request('session.queue.list', { sessionId: boundedId(sessionId) }));
@@ -597,12 +626,15 @@ function createWindow() {
     return { action: 'deny' };
   });
   // Browser tab pages sit above the renderer; a reloading renderer must not leave one showing.
+  mainWindow.webContents.on('render-process-gone', () => desktop.stop());
+  mainWindow.webContents.on('did-start-loading', () => desktop.stop());
   mainWindow.webContents.on('did-start-loading', () => browserPanes.hide());
   // Folder watchers belong to the page that asked for them; a reloaded page asks again.
   mainWindow.webContents.on('did-navigate', () => projectWatchers.closeAll());
   mainWindow.loadFile(join(here, '..', '..', 'dist-renderer', 'index.html'));
   mainWindow.once('ready-to-show', () => mainWindow?.show());
   mainWindow.on('closed', () => {
+    desktop.stop();
     browserPanes.destroyAll();
     projectWatchers.closeAll();
     mainWindow = undefined;
@@ -616,4 +648,4 @@ function createWindow() {
 app.whenReady().then(bootstrap).catch((error) => { console.error(error); app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0 && runtime) createWindow(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { attention.dispose(); windowAppearance?.dispose(); terminals?.stopAll(); void runtime?.stop(); });
+app.on('before-quit', () => { desktop?.stop(); attention.dispose(); windowAppearance?.dispose(); terminals?.stopAll(); void runtime?.stop(); });

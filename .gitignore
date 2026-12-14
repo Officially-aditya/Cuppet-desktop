@@ -16,3 +16,4 @@ vendor/browsercontrol/*
 !vendor/browsercontrol/.gitkeep
 vendor/codex/*
 !vendor/codex/.gitkeep
+vendor/desktop-use/

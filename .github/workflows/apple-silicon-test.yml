@@ -128,7 +128,7 @@ jobs:
           npm run browsercontrol:verify
 
       - name: Build Apple Silicon app bundle
-        run: npm run build:renderer && npx electron-builder --mac dir --arm64 --publish never
+        run: npm run desktop:stage && npm run build:renderer && npx electron-builder --mac dir --arm64 --publish never
 
       - name: Locate and verify arm64 app
         shell: bash

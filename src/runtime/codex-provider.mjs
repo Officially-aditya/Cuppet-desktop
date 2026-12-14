@@ -1,3 +1,4 @@
+import { isDesktopTool } from './desktop-use.mjs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -268,6 +269,14 @@ export class CodexSessionRuntime {
       const turn = this.#activeTurn;
       if (!turn) {
         client.respondError(message.id, 'Codex requested a tool outside an active Cuppet turn.');
+        return;
+      }
+      // Dynamic tool requests also arrive for child threads. A desktop
+      // grant belongs to the active parent turn only.
+      const params = record(message.params);
+      if (message.method === 'item/tool/call' && isDesktopTool(params.tool) &&
+          (!turn.threadId || !turn.turnId || params.threadId !== turn.threadId || params.turnId !== turn.turnId)) {
+        client.respondError(message.id, 'Desktop use is restricted to the approved parent turn.');
         return;
       }
       void handleServerRequest({ client, message, executeTool: turn.hooks.executeTool, signal: turn.signal }).catch((error) => {

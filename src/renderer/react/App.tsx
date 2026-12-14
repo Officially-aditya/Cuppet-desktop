@@ -513,7 +513,7 @@ export function App() {
     }
   }, [activeSessionId, showToast]);
 
-  const send = useCallback(async (text: string, deliveryMode: DeliveryMode = 'queue', attachments: Attachment[] = []) => {
+  const send = useCallback(async (text: string, deliveryMode: DeliveryMode = 'queue', attachments: Attachment[] = [], desktop?: import('../types').DesktopChoice) => {
     if (sessionLoading) return { clear: false };
     const trimmed = text.trim();
     const value = trimmed || (attachments.length ? `Attached: ${attachments.map((item) => item.name).join(', ')}` : '');
@@ -541,6 +541,7 @@ export function App() {
       if (project?.missing) throw new Error(`Relocate ${project.name} before continuing.`);
 
       if (running.has(session.id)) {
+        if (desktop) throw new Error('Desktop use requires an idle chat.');
         if (deliveryMode === 'steer') {
           pendingId = addPendingUserMessage({ sessionId: session.id, kind: 'steer', content: value, attachments });
           await window.cuppet.commands.execute(session.id, {
@@ -565,6 +566,12 @@ export function App() {
       }
 
       pendingId = addPendingUserMessage({ sessionId: session.id, kind: 'send', content: value, attachments });
+      if (desktop) {
+        await window.cuppet.desktop.send(session.id, value, attachments, desktop);
+        markClientRunStarted(session.id);
+        if (session.id !== activeSessionId) await openSession(session.id);
+        return { clear: true };
+      }
       const result = await window.cuppet.sessions.send(session.id, value, attachments);
       const target = String(result?.sessionId || session.id);
       markClientRunStarted(target);

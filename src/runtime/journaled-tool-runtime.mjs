@@ -1,3 +1,4 @@
+import { isDesktopTool } from './desktop-use.mjs';
 import { ToolRuntime, workspacePathArgument } from './tool-runtime.mjs';
 import { redactCredentials } from './credential-sanitization.mjs';
 import { inspectProviderRateLimit } from './provider-rate-limit.mjs';
@@ -55,6 +56,7 @@ export class JournaledToolRuntime {
   steer(sessionId, item) { return this.#captures.get(sessionId)?.steer(item) ?? false; }
 
   async run(options) {
+    if (options.desktop && this.#benchmark) throw new Error('Desktop use is unavailable in benchmarks.');
     const initialMessageId = latestAssistantMessageID(this.#db, options.sessionId);
     const currentMessageId = () => options.getAssistantMessageId?.() || latestAssistantMessageID(this.#db, options.sessionId) || initialMessageId;
     const backendId = providerBackendId(options.adapter);
@@ -141,7 +143,12 @@ export class JournaledToolRuntime {
         if (!messageId) return;
         this.#safeEmit({ type: 'message.preview', sessionId: options.sessionId, messageId, ...preview });
       },
-      onActivity: emitProviderActivity,
+      onActivity: (activity) => {
+        // Some providers omit the tool name on follow-up updates. Do not
+        // mirror their raw argument/result previews during a shared turn.
+        if (options.desktop && activity?.type?.startsWith('activity.tool.')) return;
+        emitProviderActivity(activity);
+      },
     });
     this.#captures.set(options.sessionId, capture);
     try {
@@ -311,6 +318,7 @@ class ToolMutationCapture {
     const executeTool = typeof options?.executeTool === 'function'
       ? async (call) => {
           flushReasoning();
+          if (isDesktopTool(call.name)) return options.executeTool(call);
           this.#rememberCall(call);
           await this.#prepareCall(call);
           return this.#executionKernel.execute(call, {
@@ -362,6 +370,7 @@ class ToolMutationCapture {
           return nativeSteering;
         },
         onActivity: async (activity) => {
+          if (activity?.type?.startsWith('activity.tool.') && /cuppet_desktop_/i.test(JSON.stringify(activity))) return;
           if (activity?.type?.startsWith('activity.tool.')) flushReasoning();
           await this.#onActivity(activity);
         },
@@ -474,6 +483,7 @@ class ToolMutationCapture {
   }
 
   #rememberCall(call) {
+    if (isDesktopTool(call.name)) return;
     const callId = String(call?.id || '');
     if (!callId) return;
     this.#calls.set(callId, {
@@ -494,6 +504,7 @@ class ToolMutationCapture {
   }
 
   async #prepareCall(call) {
+    if (isDesktopTool(call.name)) return;
     if (!this.#journal || !this.#projectRoot || this.#failure) return;
     const callId = String(call?.id || '');
     if (this.#pending.has(callId)) return;

@@ -1,0 +1,31 @@
+name: Desktop use
+
+on:
+  push:
+    paths: ['native/desktop-use/**', 'src/**/desktop-*.mjs', 'scripts/stage-desktop-use.mjs', 'test/desktop-use.test.mjs', '.github/workflows/desktop-use.yml']
+  pull_request:
+    paths: ['native/desktop-use/**', 'src/**/desktop-*.mjs', 'scripts/stage-desktop-use.mjs', 'test/desktop-use.test.mjs', '.github/workflows/desktop-use.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libatspi2.0-0
+      - run: cargo fmt --manifest-path native/desktop-use/Cargo.toml --check
+      - run: npm run desktop:test
+      - run: npm run desktop:stage
+      - run: npm ci --ignore-scripts
+      - run: node --test test/desktop-use.test.mjs

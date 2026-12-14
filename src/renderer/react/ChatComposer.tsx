@@ -5,6 +5,7 @@ import type { ChatPaneProps, DeliveryMode } from './ChatPane';
 import type { ContextUsage } from './chat-transcript';
 import { ModelPicker } from './ModelPicker';
 import { PlatformPicker } from './PlatformPicker';
+import { DesktopPicker } from './DesktopUse';
 import { ModePicker } from './ModePicker';
 import { QuestionInline } from './QuestionModal';
 import { PermissionModal } from './PermissionModal';
@@ -32,6 +33,7 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
   session, draft, loading, mode, activeMode, running, commands, queuedTurns = [], onCancelQueued, onSteerQueued,
   onSend, onStop, onModeChange, question, onAnswerQuestion, permission, onResolvePermission }: Props) {
   const composerKey = session?.id ? `session:${session.id}` : `draft:${draft?.projectId ?? 'general'}`;
+  const [desktop, setDesktop] = useState<import('../types').DesktopChoice>();
   const [composerDrafts, setComposerDrafts] = useState<Record<string, ComposerDraft>>({});
   const currentDraft = composerDrafts[composerKey];
   const value = currentDraft?.text ?? '';
@@ -199,7 +201,10 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
           hydrateRecalledAttachment(attachment, attachmentSources.current.get(attachment))))
         : attachments;
       assertAttachmentTexts(hydrated);
-      const result = await onSend(raw, deliveryMode, hydrated);
+      const result = desktop && !running && activeMode === 'build' && !raw.trim().startsWith('/')
+        ? await onSend(raw, deliveryMode, hydrated, desktop)
+        : await onSend(raw, deliveryMode, hydrated);
+      setDesktop(undefined);
       restore = !result.clear;
       if (result.commandResult && (composerRef.current.key === composerKey ||
           (composerKey.startsWith('draft:') && composerRef.current.key === `session:${result.commandResult.sessionId}`))) {
@@ -423,6 +428,8 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
     return () => window.removeEventListener(COMPOSER_ATTACH_EVENT, listener);
   }, []);
 
+  useEffect(() => setDesktop(undefined), [composerKey, activeMode, running]);
+
   return (
     <>
       {selectionMenu && (
@@ -473,6 +480,11 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
             onKeyDown={onKeyDown}
             onPaste={onPaste}
           />
+          {desktop && <div className="composer-integration-chips">
+            <button type="button" className="composer-integration-chip desktop-selection" title="Remove desktop window" onClick={() => { setDesktop(undefined); void window.cuppet.desktop.stop(); }}>
+              <span>{desktop.mode} · {desktop.label}{desktop.screenshots ? ' · screenshots' : ''}</span><span aria-hidden="true">×</span>
+            </button>
+          </div>}
           {browserControlMentioned && (
             <div className="composer-integration-chips" aria-label="Active integrations">
               <button type="button" className="composer-integration-chip" title="Remove browserControl" onClick={() => setValue((current) => removeBrowserControlMention(current))}>
@@ -486,6 +498,7 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
                 <path d="M10 4v12M4 10h12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
               </svg>
             </button>
+            <DesktopPicker select={setDesktop} disabled={running || Boolean(loading) || activeMode !== 'build'} />
             <ModePicker value={activeMode} onChange={(next) => void onModeChange(next)} disabled={running || loading} />
             {!online && (
               <span className="composer-connection-status" role="status" title="Check your connection. Messages may be interrupted while offline.">

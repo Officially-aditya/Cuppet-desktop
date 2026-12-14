@@ -131,7 +131,7 @@ export class RuntimeService {
       case 'background.flush': return this.#flushBackground(params.sessionId);
       case 'background.prepare-repository': return this.#prepareRepositoryEnrichment(params);
       case 'session.mode.get': return { sessionId: params.sessionId, mode: this.#cognitive.mode(params.sessionId) };
-      case 'session.mode.set': return this.#cognitive.setMode(params.sessionId, params.mode);
+      case 'session.mode.set': if (params.mode !== 'build') this.#liveExecutions.get(params.sessionId)?.desktop?.close(); return this.#cognitive.setMode(params.sessionId, params.mode);
       case 'session.auto.get': { const session = this.requireSession(params.sessionId); return this.#permissions.autoStatus(session.id); }
       case 'session.auto.set': {
         const session = this.requireSession(params.sessionId);
@@ -433,7 +433,8 @@ export class RuntimeService {
     };
   }
 
-  async send(params) {
+  async send(params, sharing = null) {
+    if (sharing && (params.continueMessageId || this.#cognitive.mode(params.sessionId) !== 'build')) throw new Error('Desktop use requires a new Build turn.');
     const sourceSessionId = params.sessionId;
     const continuationId = params.continueMessageId;
     if (this.#isSessionActive(sourceSessionId)) throw new Error('this session is already generating');
@@ -468,7 +469,7 @@ export class RuntimeService {
     const ids = { user: `msg_${randomUUID()}`, assistant: `msg_${randomUUID()}`, marker: `msg_${randomUUID()}` };
     let route = fallbackRoute(sourceSessionId, existing.projectId, paused ? 'Continuing the rate-limited turn' : 'PE3 not applicable');
     let router;
-    if (!paused && existing.projectId && process.env.CUPPET_PE3 !== '0') {
+    if (!sharing && !paused && existing.projectId && process.env.CUPPET_PE3 !== '0') {
       try {
         router = await this.#pe3For(existing.projectId, project);
         route = await router.prepare({ sourceSessionId, prompt: text, attachments: turnAttachments });
@@ -519,6 +520,7 @@ export class RuntimeService {
     const queueOwnerSessionId = paused?.rateLimit.sourceSessionId ?? sourceSessionId;
     const execution = {
       controller,
+      sharing,
       sessionId: targetSessionId,
       assistantId: delivery.assistant.id,
       activeAssistantId: delivery.assistant.id,
@@ -622,6 +624,7 @@ export class RuntimeService {
   }
 
   async #steer(params) {
+    if (this.#liveExecutions.get(params.sessionId)?.sharing) throw new Error('Stop desktop use before steering.');
     const sessionId = String(params.sessionId ?? '');
     const text = typeof params.text === 'string' ? params.text.trim() : '';
     if (!sessionId) throw new Error('sessionId is required');
@@ -656,7 +659,7 @@ export class RuntimeService {
 
   async #generate({ sessionId, assistantId, userId, execution = null, provider, signal, projectId = null, projectRoot = null, refreshPaths = [], attachments = [], integrations = [], continuing = false }) {
     const currentAssistantId = () => execution?.activeAssistantId ?? assistantId;
-    const enrichment = this.#activeEnrichment({ sessionId, provider, projectId, projectRoot, signal, currentAssistantId });
+    const enrichment = execution?.sharing ? null : this.#activeEnrichment({ sessionId, provider, projectId, projectRoot, signal, currentAssistantId });
     const takeSteering = () => execution ? execution.steering.splice(0, execution.steering.length) : [];
     let pendingDelta = '';
     let pendingMessageId = '';
@@ -674,7 +677,14 @@ export class RuntimeService {
     if (execution) execution.flushDeltas = flushDeltas;
     const applySteering = (items) => { flushDeltas(); return this.#applySteering(execution, items); };
     let completedMessage;
+    let desktop;
     try {
+      if (execution?.sharing) {
+        const { desktop: host, grant } = execution.sharing;
+        desktop = host.begin({ ...grant, sessionId, providerID: provider.providerID || provider.primary?.providerID, signal,
+          allowed: () => !this.#closed && this.#cognitive.mode(sessionId) === 'build' && this.#liveExecutions.get(sessionId) === execution });
+        execution.desktop = desktop;
+      }
       // User-configured MCP servers. Give ones that are still starting a bounded moment, then offer their tools for
       // this turn. Tool lists are re-read on every provider step, so a server that finishes later is picked up too.
       if (this.#mcp?.hasServers?.() && !integrations.includes('mcp')) {
@@ -728,11 +738,12 @@ export class RuntimeService {
           projectId,
           projectRoot,
           integrations,
+          desktop,
           mode: this.#cognitive.mode(sessionId),
           contextWindow: contextWindow(provider),
           signal,
           ...(enrichment ? { onToolCall: () => enrichment.start(), takeBackgroundContext: () => enrichment.takeContext() } : {}),
-          ...(orchestrationEnabled ? { delegate: (args) => this.#startDelegation({ args, provider, signal, sessionId, projectId, projectRoot, integrations, mode: this.#cognitive.mode(sessionId), getAssistantMessageId: currentAssistantId, userMessage: [...routedMessages].reverse().find((message) => message.role === 'user') }) } : {}),
+          ...(orchestrationEnabled && !desktop ? { delegate: (args) => this.#startDelegation({ args, provider, signal, sessionId, projectId, projectRoot, integrations, mode: this.#cognitive.mode(sessionId), getAssistantMessageId: currentAssistantId, userMessage: [...routedMessages].reverse().find((message) => message.role === 'user') }) } : {}),
           getAssistantMessageId: currentAssistantId,
           takeSteering,
           restoreSteering: (items) => execution?.steering.unshift(...items),
@@ -789,6 +800,7 @@ export class RuntimeService {
       this.#emit({ type: 'message.completed', message: completedMessage });
       if (failure) this.#emit({ type: 'runtime.error', sessionId, message: failure.toastMessage, providerError: failure });
     } finally {
+      desktop?.close();
       enrichment?.close();
       flushDeltas();
       if (this.#closed) return;

@@ -477,3 +477,6 @@ export type SandboxStatus = {
 declare global { interface Window { cuppet: CuppetApi } }
 
 export {};
+
+export type DesktopStatus = { ready: boolean; enabled: boolean; sharing: string; accessibility?: boolean; screen?: boolean; images: boolean };
+export type DesktopChoice = { selection: string; index: number; mode: string; screenshots: boolean; label: string };

@@ -144,6 +144,9 @@ export class PermissionBroker {
 
   /** @param {import('../shared/runtime-contracts').AuthorizationInput} input @returns {Promise<PermissionOutcome>} */
   async authorize({ sessionId, action, resources = [], projectRoot = null, description = '', planMode = false, forcePrompt = false, signal, fingerprintKey = '' }) {
+    if (/^(?:desktop(?:-|$)|cuppet_desktop_)/i.test(action)) {
+      throw new PermissionDeniedError('Desktop use requires a local window grant.', { code: 'desktop_grant_required' });
+    }
     const normalized = normalizePermissionResources(resources);
     const isFull = Boolean(this.#fullSessions.has(sessionId));
     const immediate = await immediateDecision({ action, resources: normalized, projectRoot, planMode, auto: this.#autoSessions.has(sessionId), fullAccess: isFull });

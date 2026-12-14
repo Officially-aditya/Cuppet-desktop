@@ -440,3 +440,35 @@ function deferred() {
   const promise = new Promise((res) => { resolve = res; });
   return { promise, resolve };
 }
+
+test('desktop dynamic tools only execute on the approved Codex thread and turn', { timeout: 5000 }, async () => {
+  const client = new FakeCodexClient({ toolCall: false });
+  const provider = new CodexSubscriptionProvider({
+    providerID: 'codex', codexLaunch: { command: 'fake' }, clientFactory: () => client,
+  });
+  const calls = [];
+  const name = 'cuppet_desktop_observe';
+  const finish = client.finish.bind(client);
+  client.finish = () => setImmediate(() => {
+    for (const [id, threadId, turnId] of [
+      [601, 'child-thread', 'turn-1'], [602, 'thread-1', 'previous-turn'],
+      [603, undefined, undefined], [604, 'thread-1', 'turn-1'],
+    ]) {
+      client.emit('request', {
+        method: 'item/tool/call', id, params: { callId: 'test-' + id, threadId, turnId, tool: name, arguments: {} },
+      });
+    }
+    setImmediate(finish);
+  });
+  await provider.stream([{ role: 'user', content: 'Observe the window.' }], {
+    onDelta: () => {},
+    tools: [{ type: 'function', function: { name, description: 'Observe', parameters: { type: 'object', properties: {} } } }],
+    executeTool: async call => {
+      calls.push(call.id);
+      return { success: true, contentItems: [{ type: 'inputImage', imageUrl: 'data:image/png;base64,QUJD' }] };
+    },
+  });
+  assert.deepEqual(calls, ['test-604']);
+  assert.deepEqual(client.responses.filter(r => r.error).map(r => r.id), [601,602,603]);
+  assert.equal(client.responses.find(r => r.id === 604).result.contentItems[0].type, 'inputImage');
+});

@@ -8,6 +8,10 @@ Projects and conversations stay on your computer. Model requests go to your sele
 
 **Cuppet is in alpha.** Get builds from [GitHub Releases](https://github.com/Officially-aditya/Cuppet-desktop/releases). The source version is recorded in [package.json](package.json).
 
+## Desktop use
+
+[Share a test window for one Build message](docs/desktop-use.md) from Settings → General → Integrations. The experimental native helper requires Rust to build. Screenshots and control each require local opt-in.
+
 ## What you can do
 
 - **Work with projects:** open local folders, clone GitHub repositories, and keep each chat attached to its original project.

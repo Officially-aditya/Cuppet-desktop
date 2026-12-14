@@ -1,3 +1,4 @@
+import { DesktopSettings } from './DesktopUse';
 import { useCallback, useEffect, useState } from 'react';
 import type { BrowserControlStatus } from '../types';
 import { SelectControl } from './SelectControl';
@@ -130,6 +131,7 @@ export function GeneralPanel() {
       <div className="settings-card-heading">
         <div><h3>Integrations</h3><p>Connect local tools that Cuppet can use while it works. Once Chrome is connected, ask Cuppet to use the browser in plain language. Mentioning @browserControl is optional.</p></div>
       </div>
+      <DesktopSettings />
       <div className="settings-row general-settings-row integration-row">
         <div>
           <div className="integration-title-row"><strong>Chrome</strong><span className={`settings-status-pill compact${browserControl?.connected ? '' : ' muted'}`}>{browserState}</span></div>

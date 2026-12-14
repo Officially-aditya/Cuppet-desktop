@@ -12,6 +12,7 @@ import { buildMacSeatbeltProfile } from './sandbox/mac-seatbelt-driver.mjs';
 import { OperationBroker } from './sandbox/operation-broker.mjs';
 import { WorkspaceTstHandle } from './workspace-tst-handle.mjs';
 import { checkTstSignal, waitForTst, withTstRequest } from './tst-request.mjs';
+import { isDesktopTool } from './desktop-use.mjs';
 import { isAppBrowserTool, runAppBrowserTool } from './app-browser.mjs';
 
 const MAX_TOOL_OUTPUT = 128 * 1024;
@@ -45,7 +46,7 @@ export class ToolRuntime {
     this.#emit = emit;
   }
 
-  definitions({ projectRoot = null, integrations = [], delegation = false } = {}) {
+  definitions({ projectRoot = null, integrations = [], desktop = null, delegation = false } = {}) {
     const tools = [PLAN_TOOL, MEMORY_TOOL, QUESTION_TOOL];
     if (delegation) tools.push(DELEGATE_TOOL);
     if (projectRoot) tools.push(EXPLORE_TOOL, READ_TOOL, BATCH_EDIT_TOOL, VALIDATE_TOOL, EDIT_TOOL, WRITE_TOOL, BASH_TOOL, BACKGROUND_PROCESS_TOOL);
@@ -64,10 +65,11 @@ export class ToolRuntime {
       const browser = this.#appBrowser?.definitions?.() ?? [];
       if (Array.isArray(browser)) tools.push(...browser);
     }
-    return tools;
+    return [...(desktop?.definitions() ?? []), ...tools.filter(t => !isDesktopTool(t.function?.name ?? t.name))];
   }
 
-  async run({ adapter, messages, sessionId, projectId = null, projectRoot = null, integrations = [], mode = 'build', signal, onDelta, onPaths = async () => {}, onValidation = async () => {}, getAssistantMessageId = null, delegate = null, onToolCall = () => {}, takeBackgroundContext = () => '', nativeAgentInstructions = false }) {
+  async run({ adapter, desktop = null, messages, sessionId, projectId = null, projectRoot = null, integrations = [], mode = 'build', signal, onDelta, onPaths = async () => {}, onValidation = async () => {}, getAssistantMessageId = null, delegate = null, onToolCall = () => {}, takeBackgroundContext = () => '', nativeAgentInstructions = false }) {
+    if (mode !== 'build' || desktop?.sessionId !== sessionId) desktop = null;
     let resolvedProjectId = projectId;
     let resolvedProjectRoot = projectRoot;
     if ((!resolvedProjectId || !resolvedProjectRoot) && sessionId && this.#db) {
@@ -90,8 +92,13 @@ export class ToolRuntime {
     const executeTool = async (call) => {
       const toolSignal = call.nativeSignal ?? signal;
       if (toolSignal?.aborted) throw abortError();
-      onToolCall();
       toolSteps += 1;
+      // Keep even denied and malformed desktop payloads outside ordinary history.
+      if (isDesktopTool(call.name)) {
+        if (!desktop || call.nativeSignal || signal?.aborted) return { success: false, paths: [], output: 'Desktop use requires local approval.' };
+        return desktop.execute(call);
+      }
+      onToolCall();
       const operation = () => this.#executeCall({ call, sessionId, projectId: resolvedProjectId, projectRoot: resolvedProjectRoot, integrations, mode, signal: toolSignal, getAssistantMessageId, delegate });
       const result = typeof this.#tst?.runWithProject === 'function'
         ? await this.#tst.runWithProject({ sessionId, projectId: resolvedProjectId, projectRoot: resolvedProjectRoot, signal: toolSignal }, operation)
@@ -113,12 +120,16 @@ export class ToolRuntime {
           signal,
           onDelta,
           ...(injectPolicy ? { toolPolicy: conversation[0].content } : {}),
-          tools: this.definitions({ projectRoot: resolvedProjectRoot, integrations, delegation: Boolean(delegate) }),
-          getTools: () => this.definitions({ projectRoot: resolvedProjectRoot, integrations, delegation: Boolean(delegate) }),
+          tools: this.definitions({ projectRoot: resolvedProjectRoot, integrations, desktop, delegation: Boolean(delegate) }),
+          getTools: () => this.definitions({ projectRoot: resolvedProjectRoot, integrations, desktop, delegation: Boolean(delegate) }),
           projectRoot: resolvedProjectRoot,
           executeTool,
           requestAgentPermission: async (request) => {
             // The ACP approval forwards the call to Cuppet, which applies its tool permissions during execution.
+            if (isDesktopTool(request?.cuppetMcpTool)) {
+              if (desktop?.definitions().some(t => t.function.name === request.cuppetMcpTool)) return 'once';
+              throw new Error('Desktop access denied.');
+            }
             if (READ_ONLY_TOOLS.has(request?.cuppetMcpTool) || isAppBrowserTool(request?.cuppetMcpTool)) return 'once';
             const resources = agentPermissionResources(request);
             const permission = await this.#permissions.authorize({

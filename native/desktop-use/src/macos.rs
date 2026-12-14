@@ -1,0 +1,587 @@
+use super::*;
+use block2::RcBlock;
+use objc2::{rc::Retained, AnyThread};
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+use objc2_core_graphics::{CGDataProvider, CGImage};
+use objc2_foundation::NSError;
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
+};
+use std::{
+    ffi::{c_void, CStr, CString},
+    ptr::null_mut,
+    sync::mpsc,
+};
+
+type Ref = *mut c_void;
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(dict: Ref) -> bool;
+    static kAXTrustedCheckOptionPrompt: Ref;
+    fn AXUIElementCreateApplication(pid: i32) -> Ref;
+    fn AXUIElementCreateSystemWide() -> Ref;
+    fn AXUIElementCopyElementAtPosition(element: Ref, x: f32, y: f32, out: *mut Ref) -> i32;
+    fn AXUIElementCopyAttributeValue(element: Ref, key: Ref, out: *mut Ref) -> i32;
+    fn AXUIElementCopyActionNames(element: Ref, out: *mut Ref) -> i32;
+    fn AXUIElementIsAttributeSettable(element: Ref, key: Ref, out: *mut u8) -> i32;
+    fn AXUIElementSetAttributeValue(element: Ref, key: Ref, value: Ref) -> i32;
+    fn AXUIElementPerformAction(element: Ref, action: Ref) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: Ref, seconds: f32) -> i32;
+    fn AXUIElementGetTypeID() -> usize;
+    fn AXValueGetTypeID() -> usize;
+    fn AXValueGetValue(value: Ref, kind: i32, out: *mut Point) -> bool;
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
+    fn CGEventCreateMouseEvent(source: Ref, kind: u32, p: Point, button: u32) -> Ref;
+    fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
+    fn CGEventSetIntegerValueField(event: Ref, field: u32, value: i64);
+    fn CGEventSetFlags(event: Ref, flags: u64);
+    fn CGEventPostToPid(pid: i32, event: Ref);
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(r: Ref);
+    fn CFRetain(r: Ref) -> Ref;
+    fn CFEqual(a: Ref, b: Ref) -> bool;
+    fn CFGetTypeID(r: Ref) -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFArrayGetTypeID() -> usize;
+    fn CFStringCreateWithCString(a: Ref, s: *const i8, encoding: u32) -> Ref;
+    fn CFStringGetCString(r: Ref, s: *mut i8, n: isize, encoding: u32) -> bool;
+    fn CFArrayGetCount(r: Ref) -> isize;
+    fn CFArrayGetValueAtIndex(r: Ref, i: isize) -> Ref;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(value: Ref, kind: isize, out: *mut f64) -> bool;
+    static kCFBooleanTrue: Ref;
+    static kCFBooleanFalse: Ref;
+    fn CFDictionaryCreate(
+        a: Ref,
+        keys: *const Ref,
+        values: *const Ref,
+        n: isize,
+        k: Ref,
+        v: Ref,
+    ) -> Ref;
+    fn dlsym(handle: Ref, symbol: *const i8) -> Ref;
+}
+// All Handle instances own a Create, Copy or Retain reference.
+pub struct Handle(Ref);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.0) }
+    }
+}
+impl Clone for Handle {
+    fn clone(&self) -> Self {
+        Self(unsafe { CFRetain(self.0) })
+    }
+}
+impl Handle {
+    fn owned(p: Ref) -> Option<Self> {
+        if p.is_null() {
+            None
+        } else {
+            Some(Self(p))
+        }
+    }
+    fn string(s: &str) -> Self {
+        unsafe {
+            Self::owned(CFStringCreateWithCString(
+                null_mut(),
+                CString::new(s).unwrap().as_ptr(),
+                0x08000100,
+            ))
+            .unwrap()
+        }
+    }
+    fn attr(&self, key: &str) -> Option<Self> {
+        let mut p = null_mut();
+        if unsafe { AXUIElementCopyAttributeValue(self.0, Self::string(key).0, &mut p) } != 0 {
+            return None;
+        }
+        Self::owned(p)
+    }
+    fn text(&self) -> String {
+        unsafe {
+            if CFGetTypeID(self.0) != CFStringGetTypeID() {
+                return String::new();
+            }
+            let mut buf = [0i8; 4096];
+            if !CFStringGetCString(self.0, buf.as_mut_ptr(), 4096, 0x08000100) {
+                return String::new();
+            }
+            CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
+        }
+    }
+    fn label(&self, key: &str) -> String {
+        self.attr(key).map(|v| v.text()).unwrap_or_default()
+    }
+    fn array(&self, kind: usize) -> Vec<Self> {
+        unsafe {
+            if CFGetTypeID(self.0) != CFArrayGetTypeID() {
+                return vec![];
+            }
+            (0..CFArrayGetCount(self.0).min(512))
+                .filter_map(|i| {
+                    let p = CFArrayGetValueAtIndex(self.0, i);
+                    if p.is_null() || CFGetTypeID(p) != kind {
+                        None
+                    } else {
+                        Self::owned(CFRetain(p))
+                    }
+                })
+                .collect()
+        }
+    }
+    fn children(&self, key: &str) -> Vec<Self> {
+        self.attr(key)
+            .map(|v| v.array(unsafe { AXUIElementGetTypeID() }))
+            .unwrap_or_default()
+    }
+    fn point(&self, key: &str, kind: i32) -> Result<Point> {
+        unsafe {
+            let v = self.attr(key).ok_or(LOST)?;
+            let mut p = Point::default();
+            if CFGetTypeID(v.0) != AXValueGetTypeID()
+                || !AXValueGetValue(v.0, kind, &mut p)
+                || !p.x.is_finite()
+                || !p.y.is_finite()
+            {
+                return Err(LOST);
+            }
+            Ok(p)
+        }
+    }
+    fn bounds(&self) -> Result<Bounds> {
+        let p = self.point("AXPosition", 1)?;
+        let s = self.point("AXSize", 2)?;
+        Ok(Bounds {
+            x: p.x as i32,
+            y: p.y as i32,
+            w: s.x as u32,
+            h: s.y as u32,
+        })
+    }
+    fn perform(&self, name: &str) -> Result<()> {
+        if unsafe { AXUIElementPerformAction(self.0, Self::string(name).0) } == 0 {
+            Ok(())
+        } else {
+            Err(DENIED)
+        }
+    }
+    fn same(&self, other: &Self) -> bool {
+        unsafe { CFEqual(self.0, other.0) }
+    }
+    fn matches(&self, key: &str, other: &Self) -> bool {
+        self.attr(key).is_some_and(|a| a.same(other))
+    }
+    fn window_id(&self) -> Result<u32> {
+        unsafe {
+            // Optional AX-to-WindowServer bridge. Never infer identity from geometry.
+            let addr = dlsym((-2isize) as Ref, c"_AXUIElementGetWindow".as_ptr());
+            if addr.is_null() {
+                return Err("Cannot identify window for capture");
+            }
+            let get: unsafe extern "C" fn(Ref, *mut u32) -> i32 = std::mem::transmute(addr);
+            let mut id = 0;
+            if get(self.0, &mut id) != 0 || id == 0 {
+                return Err(LOST);
+            }
+            Ok(id)
+        }
+    }
+}
+pub fn status(prompt: bool, screen: bool) -> Value {
+    unsafe {
+        if prompt && !screen {
+            if let Some(dict) = Handle::owned(CFDictionaryCreate(
+                null_mut(),
+                &raw const kAXTrustedCheckOptionPrompt,
+                &raw const kCFBooleanTrue,
+                1,
+                null_mut(),
+                null_mut(),
+            )) {
+                AXIsProcessTrustedWithOptions(dict.0);
+            }
+        }
+        if prompt && screen {
+            CGRequestScreenCaptureAccess();
+        }
+        json!({"accessibility":AXIsProcessTrusted(),"screen":CGPreflightScreenCaptureAccess()})
+    }
+}
+fn inputs() -> u32 {
+    [1, 3, 10, 22, 25].into_iter().fold(0u32, |a, t| {
+        a.wrapping_add(unsafe { CGEventSourceCounterForEventType(1, t) })
+    })
+}
+pub struct Target {
+    app: Retained<NSRunningApplication>,
+    ax: Handle,
+    window: Handle,
+    title: String,
+    inputs: u32,
+}
+impl Target {
+    fn focused(&self) -> bool {
+        self.ax
+            .attr("AXFrontmost")
+            .is_some_and(|v| unsafe { v.0 == kCFBooleanTrue })
+            && self.ax.matches("AXFocusedWindow", &self.window)
+    }
+    fn focus(&self) -> Result<()> {
+        self.app
+            .activateWithOptions(NSApplicationActivationOptions::empty());
+        self.window.perform("AXRaise")?;
+        for _ in 0..15 {
+            if self.focused() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        Err("Bring the selected window to the front")
+    }
+    fn walk(t: &mut Tree<Handle>, e: Handle, d: u8) -> Result<()> {
+        if d > 18 || t.entries.len() >= LIMIT {
+            t.truncated = true;
+            return Ok(());
+        }
+        let role = e.label("AXRole");
+        if role.is_empty() {
+            return Err(LOST);
+        }
+        if sensitive(&e.label("AXSubrole")) || matches!(role.as_str(), "AXSheet" | "AXDialog") {
+            t.protected = true;
+            return Ok(());
+        }
+        let mut name = e.label("AXTitle");
+        if name.is_empty() {
+            name = e.label("AXDescription")
+        }
+        let mut actions = vec![];
+        let mut raw = null_mut();
+        unsafe {
+            if AXUIElementCopyActionNames(e.0, &mut raw) == 0 {
+                if let Some(list) = Handle::owned(raw) {
+                    let names = list.array(CFStringGetTypeID());
+                    if names.iter().any(|n| n.text() == "AXPress") {
+                        actions.push("press")
+                    }
+                    if names.iter().any(|n| {
+                        matches!(n.text().as_str(), "AXScrollUpByPage" | "AXScrollDownByPage")
+                    }) {
+                        actions.push("scroll")
+                    }
+                }
+            }
+            let mut flag = 0;
+            if matches!(role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox")
+                && AXUIElementIsAttributeSettable(e.0, Handle::string("AXValue").0, &mut flag) == 0
+                && flag == 1
+            {
+                actions.push("set_value")
+            }
+        }
+        let value = e
+            .attr("AXValue")
+            .map(|v| unsafe {
+                if CFGetTypeID(v.0) == CFStringGetTypeID() {
+                    v.text()
+                } else if matches!(
+                    role.as_str(),
+                    "AXCheckBox" | "AXSlider" | "AXRadioButton" | "AXSwitch"
+                ) {
+                    // A CF debug description can include a different pointer on
+                    // every read, incorrectly invalidating a stable snapshot.
+                    let mut number = 0.0;
+                    if v.0 == kCFBooleanTrue || v.0 == kCFBooleanFalse {
+                        (v.0 == kCFBooleanTrue).to_string()
+                    } else if CFGetTypeID(v.0) == CFNumberGetTypeID()
+                        && CFNumberGetValue(v.0, 6, &mut number)
+                    {
+                        number.to_string()
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                }
+            })
+            .unwrap_or_default();
+        let enabled = !e
+            .attr("AXEnabled")
+            .is_some_and(|v| unsafe { v.0 == kCFBooleanFalse });
+        let children = e.children("AXChildren");
+        t.push(e, d, role, name, value, enabled.then_some(actions));
+        for child in children {
+            if t.protected || t.truncated {
+                break;
+            }
+            Self::walk(t, child, d + 1)?;
+        }
+        Ok(())
+    }
+    fn mouse(&self, b: Bounds, x: u32, y: u32, kind: u32, count: i64) -> Result<()> {
+        unsafe {
+            self.guard(Mode::Foreground)?;
+            let p = Point {
+                x: b.x as f64 + x as f64,
+                y: b.y as f64 + y as f64,
+            };
+            let mut r = null_mut();
+            let system = Handle::owned(AXUIElementCreateSystemWide()).ok_or(LOST)?;
+            if AXUIElementCopyElementAtPosition(system.0, p.x as f32, p.y as f32, &mut r) != 0 {
+                return Err(DENIED);
+            }
+            let hit = Handle::owned(r).ok_or(LOST)?;
+            if !hit.matches("AXWindow", &self.window) && !hit.same(&self.window)
+                || sensitive(&hit.label("AXSubrole"))
+                || sensitive(&hit.label("AXTitle"))
+            {
+                return Err(DENIED);
+            }
+            let event =
+                Handle::owned(CGEventCreateMouseEvent(null_mut(), kind, p, 0)).ok_or(DENIED)?;
+            CGEventSetIntegerValueField(event.0, 1, count);
+            CGEventSetFlags(event.0, 0);
+            CGEventPostToPid(self.app.processIdentifier(), event.0);
+            Ok(())
+        }
+    }
+}
+impl Window for Target {
+    type Element = Handle;
+    fn list() -> Result<Vec<Self>> {
+        if !unsafe { AXIsProcessTrusted() } {
+            return Err("Enable Accessibility first");
+        }
+        let mut all = vec![];
+        for app in NSWorkspace::sharedWorkspace().runningApplications().iter() {
+            let pid = app.processIdentifier();
+            let id = app
+                .bundleIdentifier()
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let name = app
+                .localizedName()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            if pid <= 0
+                || name.is_empty()
+                || id.is_empty()
+                || blocked(&id)
+                || blocked(&name)
+                || name == "Electron"
+            {
+                continue;
+            }
+            let Some(ax) = Handle::owned(unsafe { AXUIElementCreateApplication(pid) }) else {
+                continue;
+            };
+            unsafe {
+                AXUIElementSetMessagingTimeout(ax.0, 0.25);
+            }
+            for w in ax.children("AXWindows") {
+                if w.label("AXSubrole") != "AXStandardWindow"
+                    || w.attr("AXMinimized")
+                        .is_some_and(|m| unsafe { m.0 == kCFBooleanTrue })
+                {
+                    continue;
+                }
+                let Ok(b) = w.bounds() else { continue };
+                let title = format!("{name} · {} ({}, {}) · {id}", w.label("AXTitle"), b.x, b.y);
+                all.push(Self {
+                    app: app.clone(),
+                    ax: ax.clone(),
+                    window: w,
+                    title,
+                    inputs: 0,
+                });
+            }
+        }
+        Ok(all)
+    }
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+    fn same(a: &Handle, b: &Handle) -> bool {
+        a.same(b)
+    }
+    fn begin(&mut self, mode: Mode) -> Result<()> {
+        self.inputs = inputs();
+        self.guard(Mode::Observe)?;
+        if mode == Mode::Foreground {
+            self.focus()?
+        }
+        self.guard(mode)
+    }
+    fn guard(&self, mode: Mode) -> Result<()> {
+        if !unsafe { AXIsProcessTrusted() }
+            || self.app.isTerminated()
+            || !self
+                .ax
+                .children("AXWindows")
+                .iter()
+                .any(|w| self.window.same(w))
+            || self
+                .window
+                .attr("AXMinimized")
+                .is_some_and(|m| unsafe { m.0 == kCFBooleanTrue })
+        {
+            return Err(LOST);
+        }
+        if mode == Mode::Background && self.focused() && self.inputs != inputs() {
+            return Err("User took control of the shared window");
+        }
+        if mode == Mode::Foreground && (!self.focused() || self.inputs != inputs()) {
+            return Err("Focus changed or user took control");
+        }
+        Ok(())
+    }
+    fn read(&self) -> Result<Tree<Handle>> {
+        let mut t = Tree::new(self.window.bounds()?);
+        Self::walk(&mut t, self.window.clone(), 0)?;
+        Ok(t)
+    }
+    fn perform(&self, e: Option<&Handle>, a: &Action, b: Bounds, mode: Mode) -> Result<()> {
+        self.guard(mode)?;
+        if self.window.bounds()? != b {
+            return Err(LOST);
+        }
+        if let Some(e) = e {
+            if !e.matches("AXWindow", &self.window) && !e.same(&self.window) {
+                return Err(LOST);
+            }
+            return match a {
+                Action::Press {} => e.perform("AXPress"),
+                Action::Scroll { direction } => e.perform(if *direction == Direction::Up {
+                    "AXScrollUpByPage"
+                } else {
+                    "AXScrollDownByPage"
+                }),
+                Action::SetValue { text }
+                    if unsafe {
+                        AXUIElementSetAttributeValue(
+                            e.0,
+                            Handle::string("AXValue").0,
+                            Handle::string(text).0,
+                        )
+                    } == 0 =>
+                {
+                    Ok(())
+                }
+                _ => Err(DENIED),
+            };
+        }
+        match *a {
+            Action::Focus {} => self.focus(),
+            Action::Key { key } => unsafe {
+                let code = [123, 124, 126, 125, 48, 53, 115, 119][key as usize];
+                for down in [true, false] {
+                    let event = Handle::owned(CGEventCreateKeyboardEvent(null_mut(), code, down))
+                        .ok_or(DENIED)?;
+                    CGEventSetFlags(event.0, 0);
+                    CGEventPostToPid(self.app.processIdentifier(), event.0);
+                }
+                Ok(())
+            },
+            Action::Click { x, y } | Action::DoubleClick { x, y } => {
+                for count in 1..=if matches!(a, Action::Click { .. }) {
+                    1
+                } else {
+                    2
+                } {
+                    self.mouse(b, x, y, 1, count)?;
+                    self.mouse(b, x, y, 2, count)?;
+                }
+                Ok(())
+            }
+            Action::Drag { x, y, end_x, end_y } => {
+                self.mouse(b, x, y, 1, 1)?;
+                for i in 1..=10 {
+                    self.mouse(
+                        b,
+                        (x * (10 - i) + end_x * i) / 10,
+                        (y * (10 - i) + end_y * i) / 10,
+                        6,
+                        1,
+                    )?;
+                }
+                self.mouse(b, end_x, end_y, 2, 1)
+            }
+            _ => Err(DENIED),
+        }
+    }
+    fn capture(&self, b: Bounds) -> Result<String> {
+        unsafe {
+            if !CGPreflightScreenCaptureAccess() || !objc2::available!(macos = 14.2) {
+                return Err("Screen Recording or macOS 14.2 is required");
+            }
+            let id = self.window.window_id()?;
+            let pid = self.app.processIdentifier();
+            let (tx, rx) = mpsc::channel();
+            let block = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
+                let found = content.as_ref().and_then(|c| {
+                    c.windows().iter().find(|w| {
+                        w.windowID() == id
+                            && w.owningApplication()
+                                .is_some_and(|app| app.processID() == pid)
+                    })
+                });
+                let Some(window) = found else {
+                    let _ = tx.send(Err(LOST));
+                    return;
+                };
+                let filter = SCContentFilter::initWithDesktopIndependentWindow(
+                    SCContentFilter::alloc(),
+                    &window,
+                );
+                let config = SCStreamConfiguration::new();
+                config.setWidth(b.w as usize);
+                config.setHeight(b.h as usize);
+                config.setShowsCursor(false);
+                config.setIgnoreShadowsSingleWindow(true);
+                config.setIncludeChildWindows(false);
+                let tx = tx.clone();
+                let done = RcBlock::new(move |img: *mut CGImage, _: *mut NSError| {
+                    let result = (|| {
+                        let img = img.as_ref();
+                        if img.is_none()
+                            || CGImage::width(img) != b.w as usize
+                            || CGImage::height(img) != b.h as usize
+                            || CGImage::bits_per_pixel(img) != 32
+                        {
+                            return Err(LOST);
+                        }
+                        let provider = CGImage::data_provider(img).ok_or(LOST)?;
+                        let data = CGDataProvider::data(Some(&provider)).ok_or(LOST)?;
+                        pixels::encode(b, data.as_bytes_unchecked(), CGImage::bytes_per_row(img))
+                    })();
+                    let _ = tx.send(result);
+                });
+                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                    &filter,
+                    &config,
+                    Some(&done),
+                );
+            });
+            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true,true,&block);
+            let image = rx
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|_| LOST)??;
+            if self.window.window_id()? != id || self.window.bounds()? != b {
+                return Err(LOST);
+            }
+            Ok(image)
+        }
+    }
+}

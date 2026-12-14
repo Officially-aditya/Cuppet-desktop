@@ -30,6 +30,7 @@
     "package.json"
   ],
   "extraResources": [
+    { "from": "vendor/desktop-use", "to": "desktop-use", "filter": ["cuppet-desktop-use", "cuppet-desktop-use.exe"] },
     {
       "from": "vendor/tst",
       "to": "tst",

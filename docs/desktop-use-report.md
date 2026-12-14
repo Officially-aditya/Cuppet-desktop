@@ -2,6 +2,8 @@
 
 **Engineering decision report · 14 December 2026 · Proposal**
 
+> Implementation update · See [Desktop use](desktop-use.md) for the Rust engine, setup and current limitations. The following report records the original proposal.
+
 ## Decision
 
 Build **one Cuppet-controlled path for observing and operating a window selected by the user**. Start with a local macOS arm64 pilot. Use the existing provider tool interfaces, keep consent in the runtime, and have Electron main supervise a small native helper. Evaluate Cua Driver behind that interface against a minimal Swift implementation before committing to an engine.

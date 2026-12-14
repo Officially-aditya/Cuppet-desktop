@@ -10,6 +10,9 @@
     "cuppet": "src/cli/main.mjs"
   },
   "scripts": {
+    "desktop:smoke": "electron scripts/smoke-desktop-use.mjs",
+    "desktop:stage": "node scripts/stage-desktop-use.mjs",
+    "desktop:test": "cargo test --locked --manifest-path native/desktop-use/Cargo.toml",
     "prebuild:renderer": "npm run ipc:generate && npm run mac:prepare-icon",
     "ipc:generate": "node scripts/generate-ipc.mjs",
     "ipc:check": "node scripts/generate-ipc.mjs --check",
@@ -18,16 +21,16 @@
     "renderer:verify": "npm run ipc:check && tsc --noEmit && npm run runtime:typecheck && vite build && node scripts/verify-renderer.mjs",
     "renderer:reasoning-smoke": "electron scripts/smoke-reasoning-renderer.mjs",
     "renderer:streaming-smoke": "electron scripts/smoke-streaming-interactions.mjs",
-    "start": "npm run build:renderer && electron .",
+    "start": "npm run desktop:stage && npm run build:renderer && electron .",
     "dev:renderer": "vite",
     "test": "node --test test/*.test.mjs",
     "benchmark:chat-switch": "node benchmarks/chat-switch.mjs",
     "benchmark:chat-switch:renderer": "npm run build:renderer && electron benchmarks/chat-switch.mjs",
     "mac:prepare-icon": "node scripts/prepare-macos-icon.mjs",
-    "pack:dir": "npm run mac:prepare-icon && node scripts/verify-staged-tst.mjs && node scripts/verify-staged-codex.mjs && npm run browsercontrol:verify && npm run renderer:verify && electron-builder --dir --publish never",
+    "pack:dir": "npm run desktop:stage && npm run mac:prepare-icon && node scripts/verify-staged-tst.mjs && node scripts/verify-staged-codex.mjs && npm run browsercontrol:verify && npm run renderer:verify && electron-builder --dir --publish never",
     "release:verify": "node scripts/verify-release-security.mjs",
-    "release:mac": "npm run mac:prepare-icon && npm run f1:verify-staged-tst && npm run e2:verify-staged-codex && npm run browsercontrol:verify && npm run renderer:verify && npm run release:verify && electron-builder --config build/electron-builder.release.json --mac --arm64 --publish never",
-    "release:win": "npm run mac:prepare-icon && node scripts/verify-staged-tst.mjs && node scripts/verify-staged-codex.mjs && npm run browsercontrol:verify && npm run renderer:verify && electron-builder --config build/electron-builder.win.json --win --x64 --publish never",
+    "release:mac": "npm run desktop:stage && npm run mac:prepare-icon && npm run f1:verify-staged-tst && npm run e2:verify-staged-codex && npm run browsercontrol:verify && npm run renderer:verify && npm run release:verify && electron-builder --config build/electron-builder.release.json --mac --arm64 --publish never",
+    "release:win": "npm run desktop:stage && npm run mac:prepare-icon && node scripts/verify-staged-tst.mjs && node scripts/verify-staged-codex.mjs && npm run browsercontrol:verify && npm run renderer:verify && electron-builder --config build/electron-builder.win.json --win --x64 --publish never",
     "release:feed": "node scripts/build-macos-update-feed.mjs",
     "e1:audit-runtime": "npm audit --audit-level=high",
     "e1:package-smoke": "node scripts/smoke-packaged-runtime.mjs",
@@ -121,6 +124,7 @@
       "package.json"
     ],
     "extraResources": [
+      { "from": "vendor/desktop-use", "to": "desktop-use", "filter": ["cuppet-desktop-use", "cuppet-desktop-use.exe"] },
       {
         "from": "vendor/tst",
         "to": "tst",

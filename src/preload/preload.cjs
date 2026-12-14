@@ -11,6 +11,34 @@ function expose(path, value) {
 }
 for (const [path, channel] of [
   [
+    "desktop.state",
+    "cuppet:desktop:state:get"
+  ],
+  [
+    "desktop.enable",
+    "cuppet:desktop:enable"
+  ],
+  [
+    "desktop.status",
+    "cuppet:desktop:status"
+  ],
+  [
+    "desktop.permission",
+    "cuppet:desktop:permission"
+  ],
+  [
+    "desktop.list",
+    "cuppet:desktop:list"
+  ],
+  [
+    "desktop.stop",
+    "cuppet:desktop:stop"
+  ],
+  [
+    "desktop.send",
+    "cuppet:desktop:send"
+  ],
+  [
     "health",
     "cuppet:health"
   ],
@@ -470,6 +498,10 @@ for (const [path, channel] of [
   expose(path, (...args) => ipcRenderer.invoke(channel, ...args));
 }
 for (const [path, channel] of [
+  [
+    "desktop.onState",
+    "cuppet:desktop:state"
+  ],
   [
     "onEvent",
     "cuppet:event"

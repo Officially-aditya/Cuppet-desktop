@@ -13,6 +13,7 @@ import { DELETED_CHAT_PURGE_INTERVAL_MS, DELETED_CHAT_RETENTION_MS, purgeSession
 import { cleanupOwnedProviderSessions } from './providers/session-cleanup.mjs';
 import { readSessionEdits } from './session-edited-files.mjs';
 import { BrowserControlManager } from './browser-control-manager.mjs';
+import { DesktopHost } from './desktop-use.mjs';
 import { AppBrowserHost } from './app-browser.mjs';
 import { McpServerManager } from './mcp-manager.mjs';
 import { TurnStore } from './turn-store.mjs';
@@ -112,7 +113,8 @@ const tst = new RuntimeTstManager({
   },
 });
 const browserControl = new BrowserControlManager({ emit });
-// Requests for the desktop app's Browser tab go to Electron main only: they are not stored or sent to remote devices.
+// Private integration requests go to Electron main without storage or remote fan-out.
+const desktop = new DesktopHost(event => write({ kind: 'event', event }));
 const appBrowser = new AppBrowserHost({ emit: (event) => write({ kind: 'event', event }) });
 const mcp = new McpServerManager({ emit });
 const runtimeService = new RuntimeService({ database: receiptDatabase.database, databasePath, dataDir, emit, tst, browserControl, appBrowser, mcp, runState, providerRuntimeManager });
@@ -128,7 +130,7 @@ const service = {
     if ((method === 'project.remove' || method === 'project.relocate') && params.projectId) await tst.unregisterProject(params.projectId).catch(() => undefined);
     return result;
   },
-  async close() { appBrowser.close(); await Promise.all([runtimeService.close(), tst.close(), browserControl.close(), mcp.close()]); },
+  async close() { desktop.close(); appBrowser.close(); await Promise.all([runtimeService.close(), tst.close(), browserControl.close(), mcp.close()]); },
 };
 remote = new RemoteManager({ dataDir, call: (method, params, context) => handle(method, params, context), emit });
 const purgeTimer = setInterval(() => {
@@ -136,6 +138,25 @@ const purgeTimer = setInterval(() => {
   void cleanupOwnedProviderSessions(currentProviderConfig ?? {}).catch(() => undefined);
 }, DELETED_CHAT_PURGE_INTERVAL_MS);
 purgeTimer.unref?.();
+
+// Desktop RPCs exist only on the inherited Electron pipe. RemoteManager
+// calls the ordinary runtime dispatcher below and cannot select this route.
+async function handleLocal(method, params = {}, context = {}) {
+  switch (method) {
+    case 'desktop.respond': return desktop.respond(params);
+    case 'desktop.stop': desktop.stop(params.token); return true;
+    case 'desktop.send': {
+      const { grant, sessionId, text, attachments, provider } = params;
+      if (!boundedId(sessionId)) throw new Error('Desktop use requires a session.');
+      return sendCommands.run(sessionId, () => {
+        if (runState.isActive(sessionId) || turnStore.hasQueued(sessionId)) throw new Error('Desktop use requires an idle chat.');
+        return tst.runWithProject(tstContext(method, { sessionId }), () =>
+          runtimeService.send({ sessionId, text, attachments, provider }, { desktop, grant }));
+      });
+    }
+    default: return handle(method, params, context);
+  }
+}
 
 async function handle(method, params = {}, context = {}) {
   switch (method) {
@@ -443,7 +464,7 @@ input.on('line', async (line) => {
     return;
   }
   try {
-    const result = await handle(request.method, request.params ?? {}, { commandId: request.id });
+    const result = await handleLocal(request.method, request.params ?? {}, { commandId: request.id });
     write({ kind: 'response', id: request.id, ok: true, result });
   } catch (error) {
     write({ kind: 'response', id: request.id, ok: false, error: error instanceof Error ? error.message : String(error), code: typeof error?.code === 'string' ? error.code : undefined });
