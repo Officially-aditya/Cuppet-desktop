@@ -65,7 +65,7 @@ app.whenReady().then(async () => {
       ['list', 'grant', 'close'],
     );
     assert.equal(actions[1].index, 1);
-    assert.deepEqual(methods, ['session.mode.get', 'desktop.send', 'desktop.stop']);
+    assert.deepEqual(methods, ['session.mode.get', 'session.mode.get', 'desktop.send', 'desktop.stop']);
     console.log('Verified helper status, floating indicator, shortcut lifecycle and Stop.');
   } catch (error) {
     console.error(error);

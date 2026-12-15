@@ -4,9 +4,9 @@ Cuppet can share one local window with a tool-calling provider for one Build mes
 
 ## Try it
 
-1. Open **Settings → General → Integrations → Desktop use**. Check that the native helper is installed. On macOS grant Accessibility if needed, then refresh. Screen Recording is optional. The switch resets when you quit Cuppet.
-2. Open a test app, return to an idle Build chat and choose the monitor beside the attachment button. Pick a window and an access mode. Select screenshots only when a vision-capable model needs them.
-3. Describe the check, for example “Read the test counter, increment it once and report the new value.” Send the message. Read the local dialog, including the provider, access mode and selected window. Cancel is the default.
+1. Turn on **Settings → General → Integrations → Desktop use**. Check that the native helper is installed. On macOS grant Accessibility if needed, then refresh. Screen Recording is optional. Cuppet remembers the switch across restarts and projects. Each window still requires fresh approval.
+2. Open a test app and name it in a new local Build message in any project. For example, “Use Calculator to add 2 and 3 and check the result.” The agent can request an open window during the turn. You can also use the monitor beside the attachment button to choose the window, access mode and optional screenshots yourself before sending.
+3. Review the provider, access mode, window and screenshot request in the local dialog. Use **Next window** to review other matches. Choose **Share once** to approve only the displayed window. Cancel is the default. If Cuppet cannot match the application name, use the monitor to select it manually in a new message.
 4. Watch the floating indicator. Use **Stop**, **⌘ Shift Esc** on macOS or **Ctrl Alt Shift S** elsewhere to stop sharing. Pause in the composer cancels the whole turn. A desktop stop revokes access while allowing the model to finish its reply. Changes already made by a desktop app remain in place.
 
 When Cuppet first uses the window, the chat shows **Computer use · Using Finder**, for example. Observe-only access shows **Viewing Finder**. The row stays visible between calls until sharing ends. It shows only the app name (or “the shared window” if unavailable) and is never saved to chat history. It requires no screenshots.
@@ -29,7 +29,7 @@ No backend promises a second independent cursor or universal app support. The pi
 
 ## Safari and other browser windows
 
-Open a separate browser window with just the page you intend to share. In an idle Build chat, type “Use Safari to inspect this page” and click **Share Safari window**, or use the monitor button. Enable Desktop use if needed, select the exact window and choose **Observe only** or a control mode. Review the optional screenshots checkbox, then click **Use for this message**. Send your message and confirm **Share once**. Mentioning a browser in text never grants access.
+Open a separate browser window with just the page you intend to share. With Desktop use enabled, send “Use Safari to inspect this page” in an idle Build chat. The agent can ask to share Safari. For manual selection, click **Share Safari window** before sending. Mentioning a browser in text never grants access.
 
 On macOS, keep the window on a visible desktop for screenshots. Stage Manager can move an inactive window off the display while its accessibility information is still available. If sharing stops, bring the window back into view and select it again. With Stage Manager, placing Cuppet and the target in the same group can help.
 
@@ -37,11 +37,13 @@ The permission covers the window, including any tabs, signed-in content and page
 
 All providers use the same Cuppet desktop tools. Cuppet's Rust helper reads accessibility data and takes individual, window-scoped screenshots on request and when verifying visual actions. It starts no continuous recording. Completion, failure, cancellation and Stop close the helper and the indicator. Cuppet does not terminate any shared ChatGPT service.
 
-The Cuppet-launched Codex app-server disables the bundled Computer Use and browser plugins, their legacy MCP transports (including `node_repl`) and the external turn notification command. These overrides apply only to that process. Your Codex profile and standalone apps are unchanged. Cuppet's separate Chrome integration and workspace browser remain available on ordinary messages. Neither is offered as an alternative during a desktop grant.
+The Cuppet-launched Codex app-server disables the bundled Computer Use and browser plugins, their legacy MCP transports (including `node_repl`) and the external turn notification command. These overrides apply only to that process. Your Codex profile and standalone apps are unchanged. Cuppet's separate Chrome integration and workspace browser remain available on ordinary messages. The runtime blocks those tools and delegation once a desktop request starts.
 
 ## Data and authority
 
-Electron main owns the picker process, native approval dialog, shortcut and indicator. Each process retains OS objects across the picker and grant. The renderer never gets an input or capture RPC. A separate local send path skips durable queueing, retries and chat rerouting. The provider cannot select or replace the target by supplying a PID, title or coordinates. Plan mode, Full Access, stored approvals, ordinary messages, queued turns and Cuppet delegates cannot create a grant.
+Electron main owns the picker process, native approval dialog, shortcut and indicator. Each process retains OS objects across the picker and grant. The renderer never gets an input or capture RPC. A preselected window uses a separate local send path. For ordinary sends, only an immediate local Build message can offer the request tool. Queued messages, rate-limit continuations, remote sends, Plan mode and Cuppet delegates receive no desktop capability. Full Access and stored approvals cannot grant window access.
+
+When enabled, Cuppet advertises `cuppet_desktop_request_access` and the desktop operations together so providers that register tools once can continue in the same turn. Until approval, only the request can run. It takes an app name, an optional mode (default observe) and optional screenshots (default off on supported providers). The app name filters local candidates. The model receives no window list, cannot supply a PID or window index, and cannot switch windows or escalate after approval. Cancelling or stopping ends the request for that message.
 
 The runtime supplies `cuppet_desktop_observe`, `cuppet_desktop_wait` and, for control grants, `cuppet_desktop_act`. It sends images as image content only on enabled tool transports. Text-only paths use accessibility data. The provider sees the shared contents and may retain them. Provider-generated replies, summaries and external logs can reproduce data. The desktop bridge keeps raw tool arguments, snapshots and frames outside Cuppet's ordinary tool journal, screenshot cards and execution cache. It cannot police other tools, commands or external agents running with their own OS permissions.
 

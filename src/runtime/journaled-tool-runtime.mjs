@@ -146,7 +146,7 @@ export class JournaledToolRuntime {
       onActivity: (activity) => {
         // Some providers omit the tool name on follow-up updates. Do not
         // mirror their raw argument/result previews during a shared turn.
-        if (options.desktop && activity?.type?.startsWith('activity.tool.')) return;
+        if (options.desktop?.requested && activity?.type?.startsWith('activity.tool.')) return;
         emitProviderActivity(activity);
       },
     });

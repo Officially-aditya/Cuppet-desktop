@@ -128,9 +128,14 @@ async function bootstrap() {
   });
   desktop = new DesktopController({
     root: app.isPackaged ? process.resourcesPath : join(here, '../../vendor'),
+    preferencePath: join(userData, 'desktop-use.json'),
     request: (method, params) => runtime.request(method, params),
     provider: () => settings.runtimeValue(),
-    confirm: async options => Boolean(mainWindow?.isFocused()) && (await dialog.showMessageBox(mainWindow, options)).response === 1,
+    confirm: async options => {
+      if (!mainWindow || mainWindow.isDestroyed() || options.signal.aborted) return false;
+      const { response } = await dialog.showMessageBox(mainWindow, options);
+      return response === 2 ? 'next' : response === 1;
+    },
     indicator: showDesktopIndicator,
     shortcut: globalShortcut,
     notify: state => mainWindow?.webContents.send('cuppet:desktop:state', state),
@@ -278,7 +283,8 @@ function registerIpc() {
     const parsed = parseSlashCommand(text);
     if (parsed.kind === 'unknown') throw new Error(`Unknown Cuppet command: /${parsed.name}`);
     if (parsed.kind === 'command') return executeDesktopCommand(request, sessionId, parsed);
-    return request('session.send', { sessionId, text, attachments: validateAttachments(attachments), provider: settings.runtimeValue() });
+    const { enabled, ready } = desktop.state();
+    return request('session.send', { sessionId, text, attachments: validateAttachments(attachments), provider: settings.runtimeValue(), desktopEnabled: enabled && ready });
   });
   handle('sessions.continue', (_event, sessionId, messageId) => request('session.send', {
     sessionId, continueMessageId: messageId, provider: settings.runtimeValue(),

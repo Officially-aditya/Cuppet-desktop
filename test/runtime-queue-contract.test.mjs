@@ -27,7 +27,9 @@ test('runtime host serializes queued turns through the shared durable turn store
 test('external session sends are serialized per source session before durable run-state is rechecked', () => {
   assert.match(source, /import \{ SessionCommandSerializer \} from '\.\/session-command-serializer\.mjs'/);
   assert.match(source, /const sendCommands = new SessionCommandSerializer\(\)/);
-  assert.match(source, /case 'session\.send': \{[\s\S]*?const sessionId = boundedId\(params\.sessionId\);[\s\S]*?sendCommands\.run\(sessionId, \(\) => sendOrQueue\(params, context\.commandId\)\)/);
+  assert.match(source, /case 'session\.send': \{[\s\S]*?const sessionId = boundedId\(params\.sessionId\);[\s\S]*?sendCommands\.run\(sessionId, \(\) => sendOrQueue\(params, context\.commandId, context\.desktopHost\)\)/);
+  assert.match(source, /async function handleLocal[\s\S]*?const \{ desktopEnabled, \.\.\.send \} = params;[\s\S]*?desktopHost: desktopEnabled === true \? desktop : null/);
+  assert.match(source, /async function drainQueued[\s\S]*?await service\.handle\('session\.send', params\);/);
 });
 
 test('durable runs are the only active-session authority in the runtime host', () => {

@@ -1,13 +1,21 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { supportsDesktopImages, validDesktopApp } from '../shared/desktop-use.mjs';
 
 export const STOP_KEY = process.platform === 'darwin' ? 'Command+Shift+Escape' : 'Control+Alt+Shift+S';
 const stopped = () => new Error('Desktop use stopped.');
 const labels = { observe: 'Observe', foreground: 'Foreground control', background: 'Background control' };
-const imageProviders = new Set(['codex', 'claude-code', 'kiro', 'opencode', 'antigravity']);
 const providerId = (provider) => provider.providerID || provider.primary?.providerID;
+const aliases = new Map([
+  ['google chrome', 'chrome'], ['brave browser', 'brave'], ['microsoft edge', 'edge'], ['msedge', 'edge'],
+  ['visual studio code', 'code'], ['vs code', 'code'], ['file explorer', 'explorer'],
+]);
+function appKey(name) {
+  const key = name.trim().toLowerCase().replace(/\.(app|exe)$/, '');
+  return aliases.get(key) ?? key;
+}
 
 export class DesktopPipe {
   #child;
@@ -73,10 +81,17 @@ export class DesktopPipe {
 export class DesktopController {
   #active;
   #enabled = false;
-  constructor({ root, request, provider, confirm, shortcut, indicator, notify, pipe }) {
+  #preferencePath;
+  constructor({ root, request, provider, confirm, shortcut, indicator, notify, pipe, preferencePath }) {
     this.binary = join(root, 'desktop-use', 'cuppet-desktop-use' + (process.platform === 'win32' ? '.exe' : ''));
     Object.assign(this, { request, provider, confirm, shortcut, indicator, notify, pipe });
     this.pipe ??= (onExit) => new DesktopPipe(this.binary, onExit);
+    this.#preferencePath = preferencePath;
+    if (preferencePath) {
+      try {
+        this.#enabled = JSON.parse(readFileSync(preferencePath, 'utf8')).enabled === true;
+      } catch { /* First launch and invalid preferences default to off. */ }
+    }
   }
   state() {
     const a = this.#active;
@@ -85,12 +100,17 @@ export class DesktopController {
       ready: existsSync(this.binary),
       sharing: a?.live ? a.label : '',
       activity: a?.activity ?? null,
-      images: imageProviders.has(providerId(this.provider())),
+      images: supportsDesktopImages(providerId(this.provider())),
     };
   }
   enable(value) {
-    this.#enabled = value === true;
-    if (!this.#enabled) this.stop();
+    const enabled = value === true;
+    if (!enabled) {
+      this.#enabled = false;
+      this.stop();
+    }
+    if (this.#preferencePath) writeFileSync(this.#preferencePath, JSON.stringify({ enabled }) + '\n', { mode: 0o600 });
+    this.#enabled = enabled;
     this.notify(this.state());
     return this.state();
   }
@@ -106,18 +126,23 @@ export class DesktopController {
     }
   }
   async list() {
-    if (!this.#enabled || this.#active?.live || this.#active?.confirming) throw new Error('Desktop use is disabled or busy.');
+    if (!this.#enabled || this.#active?.live || this.#active?.confirming || this.#active?.token) throw new Error('Desktop use is disabled or busy.');
     this.stop();
-    const a = (this.#active = { selection: randomUUID() });
+    const a = { selection: randomUUID() };
+    await this.#list(a);
+    return { selection: a.selection, windows: a.windows, images: this.state().images };
+  }
+  async #list(a) {
+    this.#active = a;
     try {
       a.pipe = this.pipe(() => this.stop(a));
       a.timer = setTimeout(() => this.stop(a), 120000);
       const reply = await a.pipe.request({ op: 'list' });
       if (a !== this.#active || !reply.ok) throw new Error(reply.error || 'Window selection expired.');
       a.windows = reply.result.windows;
-      return { selection: a.selection, windows: a.windows, images: this.state().images };
+      a.apps = reply.result.appNames;
     } catch (error) {
-      this.stop(a);
+      this.stop(a, false);
       throw error;
     }
   }
@@ -126,6 +151,7 @@ export class DesktopController {
     const { index, mode, screenshots, selection } = choice;
     if (
       !a ||
+      a.token ||
       a.live ||
       a.confirming ||
       a.selection !== selection ||
@@ -135,23 +161,72 @@ export class DesktopController {
       typeof screenshots !== 'boolean'
     )
       throw new Error('Select a desktop window again.');
-    a.confirming = true;
     a.sessionId = params.sessionId;
-    a.prompt = new AbortController();
-    const providerID = providerId(params.provider);
+    a.providerID = providerId(params.provider);
     try {
-      if (!providerID || (screenshots && !imageProviders.has(providerID)))
-        throw new Error('This provider does not support desktop images.');
-      const current = await this.request('session.mode.get', { sessionId: params.sessionId });
-      if (current.mode !== 'build') throw new Error('Desktop use requires Build mode.');
+      await this.#approve(a, [index], mode, screenshots);
+      return await this.request('desktop.send', { ...params, grant: { token: a.token, mode, screenshots } });
+    } catch (error) {
+      this.stop(a);
+      throw error;
+    }
+  }
+  async #access({ token, sessionId, providerID, requestId, request }) {
+    const respond = reply => this.request('desktop.respond', { token, requestId, reply });
+    const { app, mode, screenshots } = request;
+    if (!this.#enabled || this.#active || !token || !requestId || !sessionId || !providerID ||
+        !validDesktopApp(app) || !Object.hasOwn(labels, mode) || typeof screenshots !== 'boolean' ||
+        (screenshots && !supportsDesktopImages(providerID))) {
+      await respond({ ok: false, error: 'Desktop use is unavailable or busy.' }).catch(() => {});
+      return;
+    }
+    const origin = String(request.origin ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 120);
+    const a = { token, sessionId, providerID, origin };
+    let error = 'Cannot list windows. Check Desktop use permissions in Cuppet.';
+    try {
+      await this.#list(a);
+      if (this.#active !== a) return;
+      const key = appKey(app);
+      const matches = [];
+      for (const index of a.windows.keys()) {
+        // Use the helper's application identity. Window titles can be set by web pages.
+        const name = a.apps?.[index];
+        if (name && appKey(name) === key) matches.push(index);
+      }
+      if (!matches.length) {
+        error = 'No matching window available. Ask the user to open the app and share its window from the monitor in a new Build message.';
+        throw stopped();
+      }
+      error = 'Window sharing was declined or could not start. Do not retry.';
+      await this.#approve(a, matches, mode, screenshots);
+      if (!await respond({ ok: true })) this.stop(a, false);
+    } catch {
+      this.stop(a, false);
+      // Never send the inventory, titles or native errors to the agent.
+      await respond({ ok: false, error }).catch(() => {});
+    }
+  }
+  async #approve(a, indices, mode, screenshots) {
+    a.confirming = true;
+    a.prompt = new AbortController();
+    const { providerID } = a;
+    if (!providerID || (screenshots && !supportsDesktopImages(providerID)))
+      throw new Error('This provider does not support desktop images.');
+    const current = await this.request('session.mode.get', { sessionId: a.sessionId });
+    if (current.mode !== 'build') throw new Error('Desktop use requires Build mode.');
+    let index;
+    for (let position = 0; ; position = (position + 1) % indices.length) {
+      index = indices[position];
       if (this.#active !== a) throw stopped();
       a.label = a.windows[index];
       const ok = await this.confirm({
         type: 'warning',
         signal: a.prompt.signal,
         title: 'Share a window with Cuppet?',
-        message: labels[mode] + ' · ' + providerID,
+        message: labels[mode] + ' · ' + providerID +
+          (indices.length > 1 ? ' · Window ' + (position + 1) + ' of ' + indices.length : ''),
         detail: [
+          ...(a.origin ? ['Requested by ' + a.origin, ''] : []),
           a.label,
           '',
           'For this message only, the provider can read window text' +
@@ -162,43 +237,43 @@ export class DesktopController {
           '',
           'Stop with ' + STOP_KEY + ' or the floating Stop button.',
         ].join('\n'),
-        buttons: ['Cancel', 'Share once'],
+        buttons: indices.length > 1 ? ['Cancel', 'Share once', 'Next window'] : ['Cancel', 'Share once'],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
       });
-      if (!ok || this.#active !== a) throw stopped();
-      a.registered = this.shortcut.register(STOP_KEY, () => this.stop(a));
-      if (!a.registered) throw new Error('Cannot register the desktop Stop shortcut.');
-      clearTimeout(a.timer);
-      a.timer = setTimeout(() => this.stop(a), 600000);
-      a.live = true;
-      a.token = randomUUID();
-      a.providerID = providerID;
-      a.indicator = await this.indicator(labels[mode] + ' · ' + a.label, () => this.stop(a));
-      if (a !== this.#active) {
-        a.indicator.close();
-        throw stopped();
-      }
-      const grant = await a.pipe.request({ op: 'grant', index, mode, screenshots });
-      if (!grant.ok || grant.result?.ready !== true || this.#active !== a) throw new Error(grant.error || 'Desktop use stopped.');
-      a.appName = grant.result.appName?.trim() || '';
-      a.observeOnly = mode === 'observe';
-      this.notify(this.state());
-      return await this.request('desktop.send', { ...params, grant: { token: a.token, mode, screenshots } });
-    } catch (error) {
-      this.stop(a);
-      throw error;
+      if (this.#active !== a) throw stopped();
+      if (ok === true) break;
+      if (ok !== 'next' || indices.length === 1) throw stopped();
     }
+    if ((await this.request('session.mode.get', { sessionId: a.sessionId })).mode !== 'build' || this.#active !== a) throw stopped();
+    a.registered = this.shortcut.register(STOP_KEY, () => this.stop(a));
+    if (!a.registered) throw new Error('Cannot register the desktop Stop shortcut.');
+    clearTimeout(a.timer);
+    a.timer = setTimeout(() => this.stop(a), 600000);
+    a.live = true;
+    a.token ??= randomUUID();
+    a.indicator = await this.indicator(labels[mode] + ' · ' + a.label, () => this.stop(a));
+    if (a !== this.#active) {
+      a.indicator.close();
+      throw stopped();
+    }
+    const grant = await a.pipe.request({ op: 'grant', index, mode, screenshots });
+    if (!grant.ok || grant.result?.ready !== true || this.#active !== a) throw new Error(grant.error || 'Desktop use stopped.');
+    a.appName = grant.result.appName?.trim() || '';
+    a.observeOnly = mode === 'observe';
+    this.notify(this.state());
   }
   async handle(event) {
+    if (event.type === 'desktop.request' && event.request?.op === 'access') return this.#access(event);
     const a = this.#active;
-    if (!a?.live || event.token !== a.token) return;
+    if (!a?.token || event.token !== a.token) return;
     if (event.type === 'desktop.closed') {
       this.stop(a, false);
       return;
     }
     if (
+      !a.live ||
       event.type !== 'desktop.request' ||
       event.sessionId !== a.sessionId ||
       event.providerID !== a.providerID ||
@@ -248,7 +323,7 @@ export class DesktopController {
     a.pipe?.close();
     if (a.registered) this.shortcut.unregister(STOP_KEY);
     a.indicator?.close();
-    if (a.live && inform) void this.request('desktop.stop', { token: a.token }).catch(() => {});
+    if (a.token && inform) void this.request('desktop.stop', { token: a.token }).catch(() => {});
     this.notify(this.state());
   }
 }

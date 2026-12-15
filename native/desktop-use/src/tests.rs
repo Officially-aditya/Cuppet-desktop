@@ -287,6 +287,7 @@ fn browsers_are_eligible_but_sensitive_apps_are_not() {
     let mut e = Engine::<Fake>::default();
     let result = e.run(Request::List {}).unwrap();
     assert_eq!(result["windows"].as_array().unwrap().len(), 2);
+    assert_eq!(result["appNames"], json!(["Safari", "Safari"]));
     assert!(result["windows"][1]
         .as_str()
         .unwrap()

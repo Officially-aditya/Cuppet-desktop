@@ -10,7 +10,7 @@ Projects and conversations stay on your computer. Model requests go to your sele
 
 ## Desktop use
 
-[Share a test window for one Build message](docs/desktop-use.md) from Settings → General → Integrations. The experimental native helper requires Rust to build. Screenshots and control each require local opt-in.
+Enable [Desktop use](docs/desktop-use.md) in Settings → General → Integrations. In any project, ask the agent to use an open app in a new Build message. Review the window, control mode and optional screenshots before choosing **Share once**. The experimental native helper requires Rust to build.
 
 ## What you can do
 

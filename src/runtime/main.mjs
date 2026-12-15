@@ -122,13 +122,13 @@ const appBrowser = new AppBrowserHost({ emit: (event) => write({ kind: 'event', 
 const mcp = new McpServerManager({ emit });
 const runtimeService = new RuntimeService({ database: receiptDatabase.database, databasePath, dataDir, emit, tst, browserControl, appBrowser, mcp, runState, providerRuntimeManager });
 const service = {
-  async handle(method, params = {}) {
+  async handle(method, params = {}, desktopHost = null) {
     const context = tstContext(method, params);
     const result = await tst.runWithProject(context, async () => {
       if (method === 'tst.status') return tst.status;
       if (method === 'tst.graph.locate') return tst.graphLocate(String(params.pattern ?? '').slice(0, 512), typeof params.prefix === 'string' ? params.prefix.slice(0, 512) : undefined, Math.min(12, Math.max(1, Number(params.limit) || 12)));
       if (method === 'tst.graph.refresh') return tst.refreshGraphPaths(Array.isArray(params.paths) ? params.paths.slice(0, 64) : []);
-      return runtimeService.handle(method, params);
+      return runtimeService.handle(method, params, desktopHost);
     });
     if ((method === 'project.remove' || method === 'project.relocate') && params.projectId) await tst.unregisterProject(params.projectId).catch(() => undefined);
     return result;
@@ -146,6 +146,12 @@ purgeTimer.unref?.();
 // calls the ordinary runtime dispatcher below and cannot select this route.
 async function handleLocal(method, params = {}, context = {}) {
   switch (method) {
+    case 'session.send': {
+      // Only an immediate send on the local pipe may offer a prompt. Keep the
+      // host out of the durable command, queued messages and remote calls.
+      const { desktopEnabled, ...send } = params;
+      return handle(method, send, { ...context, desktopHost: desktopEnabled === true ? desktop : null });
+    }
     case 'desktop.respond': return desktop.respond(params);
     case 'desktop.stop': desktop.stop(params.token); return true;
     case 'desktop.send': {
@@ -223,7 +229,7 @@ async function handle(method, params = {}, context = {}) {
     case 'session.send': {
       const sessionId = boundedId(params.sessionId);
       if (!sessionId) return sendOrQueue(params, context.commandId);
-      return sendCommands.run(sessionId, () => sendOrQueue(params, context.commandId));
+      return sendCommands.run(sessionId, () => sendOrQueue(params, context.commandId, context.desktopHost));
     }
     case 'session.steer': return runReceiptProtectedCommand('session.steer', params, context.commandId, () => service.handle('session.steer', params));
     case 'session.undo': return runReceiptProtectedCommand('session.undo', params, context.commandId, () => service.handle('session.undo', params));
@@ -376,7 +382,7 @@ async function runReceiptProtectedCommand(method, params = {}, commandId = null,
   }
 }
 
-async function sendOrQueue(params = {}, commandId = null) {
+async function sendOrQueue(params = {}, commandId = null, desktopHost = null) {
   const sessionId = String(params.sessionId ?? '');
   const receiptId = typeof commandId === 'string' && commandId ? commandId : null;
   if (receiptId) {
@@ -418,7 +424,7 @@ async function sendOrQueue(params = {}, commandId = null) {
 
   if (receiptId) commandReceipts.begin({ commandId: receiptId, method: 'session.send', sessionId: sessionId || null, params });
   try {
-    const execute = () => service.handle('session.send', params);
+    const execute = () => service.handle('session.send', params, desktopHost);
     const result = receiptId
       ? await receiptDatabase.run({ commandId: receiptId, method: 'session.send', sourceSessionId: sessionId || null }, execute)
       : await execute();

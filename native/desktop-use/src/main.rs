@@ -392,9 +392,10 @@ impl<W: Window> Engine<W> {
                     .filter(|w| !protected_title(&w.title()))
                     .take(128)
                     .collect();
-                Ok(
-                    json!({"windows":self.choices.iter().map(|w| clean(&w.title())).collect::<Vec<_>>()}),
-                )
+                Ok(json!({
+                    "windows": self.choices.iter().map(|w| clean(&w.title())).collect::<Vec<_>>(),
+                    "appNames": self.choices.iter().map(|w| clean(&w.app_name())).collect::<Vec<_>>(),
+                }))
             }
             Request::Grant {
                 index,

@@ -118,7 +118,7 @@ export class RuntimeService {
     if (this.#ownsDatabase) this.#db.close();
   }
 
-  async handle(method, params = {}) {
+  async handle(method, params = {}, desktopHost = null) {
     await this.#ready;
     switch (method) {
       case 'health': return { ok: true, runtime: 'independent', activeRuns: this.#runState.activeCount(), liveExecutions: this.#liveExecutions.size, activeProjectWriters: this.#writer.activeProjects, pendingPermissions: this.#permissions.list().length, pendingQuestions: this.#questions.list().length, cognitive: this.#cognitiveStatus(), pe3: { enabled: process.env.CUPPET_PE3 !== '0', projects: this.#pe3Routers.size } };
@@ -204,7 +204,7 @@ export class RuntimeService {
         if (image.sessionId !== session.id) throw new Error('Screenshot does not belong to this session.');
         return { name: `Browser screenshot ${params.index + 1}`, mime: image.mime, dataUrl: image.dataUrl };
       }
-      case 'session.send': return this.send(params);
+      case 'session.send': return this.send(params, null, desktopHost);
       case 'session.steer': return this.#steer(params);
       case 'session.stop': return this.stop(params.sessionId);
       case 'session.undo.status': return this.#journal.status(this.requireSession(params.sessionId).id);
@@ -439,7 +439,7 @@ export class RuntimeService {
     };
   }
 
-  async send(params, sharing = null) {
+  async send(params, sharing = null, desktopHost = null) {
     if (sharing && (params.continueMessageId || this.#cognitive.mode(params.sessionId) !== 'build')) throw new Error('Desktop use requires a new Build turn.');
     const sourceSessionId = params.sessionId;
     const continuationId = params.continueMessageId;
@@ -529,6 +529,8 @@ export class RuntimeService {
     const execution = {
       controller,
       sharing,
+      desktopHost: !paused && this.#cognitive.mode(sourceSessionId) === 'build' ? desktopHost : null,
+      desktopOrigin: [project?.name, delivery.targetSession?.title].filter(Boolean).join(' · '),
       sessionId: targetSessionId,
       assistantId: delivery.assistant.id,
       activeAssistantId: delivery.assistant.id,
@@ -639,8 +641,11 @@ export class RuntimeService {
     this.requireSession(sessionId);
     const attachments = normalizeAttachments(params.attachments, { includeText: true });
     const live = this.#liveExecutions.get(sessionId);
-    if (live?.sharing) throw new Error('Stop desktop use before steering.');
+    if (live?.sharing || live?.desktop?.pendingOrLive) throw new Error('Stop desktop use before steering.');
     if (live && !live.controller.signal.aborted) {
+      // A steer can come from a remote client. It must not inherit a local offer.
+      live.desktop?.close();
+      live.desktopHost = null;
       const item = { text, attachments, queuedAt: Date.now() };
       const nativeSteer = this.#tools.steer?.(sessionId, item);
       if (nativeSteer && await nativeSteer) {
@@ -687,10 +692,15 @@ export class RuntimeService {
     let completedMessage;
     let desktop;
     try {
-      if (execution?.sharing) {
-        const { desktop: host, grant } = execution.sharing;
-        desktop = host.begin({ ...grant, sessionId, providerID: provider.providerID || provider.primary?.providerID, signal,
-          allowed: () => !this.#closed && this.#cognitive.mode(sessionId) === 'build' && this.#liveExecutions.get(sessionId) === execution });
+      if (execution?.sharing || execution?.desktopHost) {
+        const binding = { sessionId, providerID: provider?.providerID || provider?.primary?.providerID, signal,
+          allowed: () => !this.#closed && this.#cognitive.mode(sessionId) === 'build' && this.#liveExecutions.get(sessionId) === execution };
+        if (execution.sharing) {
+          const { desktop: host, grant } = execution.sharing;
+          desktop = host.begin({ ...grant, ...binding });
+        } else if (binding.providerID && binding.allowed() && !signal.aborted) {
+          desktop = execution.desktopHost.offer({ ...binding, origin: execution.desktopOrigin });
+        }
         execution.desktop = desktop;
       }
       // User-configured MCP servers. Give ones that are still starting a bounded moment, then offer their tools for
@@ -700,7 +710,7 @@ export class RuntimeService {
         integrations = [...integrations, 'mcp'];
       }
       // Cuppet's built-in browser: the Browser tab of this project's workspace panel, while the desktop app has it.
-      if (!desktop && projectRoot && this.#appBrowser?.available?.() && !integrations.includes('appBrowser')) {
+      if (!desktop?.requested && projectRoot && this.#appBrowser?.available?.() && !integrations.includes('appBrowser')) {
         integrations = [...integrations, 'appBrowser'];
       }
       for (;;) {
@@ -751,7 +761,7 @@ export class RuntimeService {
           contextWindow: contextWindow(provider),
           signal,
           ...(enrichment ? { onToolCall: () => enrichment.start(), takeBackgroundContext: () => enrichment.takeContext() } : {}),
-          ...(orchestrationEnabled && !desktop ? { delegate: (args) => this.#startDelegation({ args, provider, signal, sessionId, projectId, projectRoot, integrations, mode: this.#cognitive.mode(sessionId), getAssistantMessageId: currentAssistantId, userMessage: [...routedMessages].reverse().find((message) => message.role === 'user') }) } : {}),
+          ...(orchestrationEnabled && !desktop?.requested ? { delegate: (args) => this.#startDelegation({ args, provider, signal, sessionId, projectId, projectRoot, integrations, mode: this.#cognitive.mode(sessionId), getAssistantMessageId: currentAssistantId, userMessage: [...routedMessages].reverse().find((message) => message.role === 'user') }) } : {}),
           getAssistantMessageId: currentAssistantId,
           takeSteering,
           restoreSteering: (items) => execution?.steering.unshift(...items),

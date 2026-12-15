@@ -50,7 +50,7 @@ function fixture(t, overrides = {}) {
       },
       async request(value) {
         requests.push(value);
-        if (value.op === 'list') return { ok: true, result: { windows: ['A', 'B'] } };
+        if (value.op === 'list') return { ok: true, result: { windows: ['A', 'B'], appNames: ['A', 'B'] } };
         if (value.op === 'grant') return { ok: true, result: { ready: true, appName: 'File Manager' } };
         return { ok: true, result: { nodes: [{ label: marker, value: 'ready' }], snapshotId: 1, image: 'QUJD' } };
       },
@@ -474,4 +474,264 @@ test('browser grants use the local pipe across providers and close before run.fi
   assert.ok(!names.some(name => name.startsWith('cuppet_desktop_')));
   assert.deepEqual(await finished.promise, { status: 'complete', sharing: '', activity: null });
   assert.equal(f.events.filter(event => event.type === 'desktop.closed').length, 4);
+});
+
+function offer(f, providerID = 'codex', sessionId = 's1') {
+  return f.host.offer({ sessionId, providerID, signal: f.signal.signal, allowed: () => true });
+}
+
+test('an enabled chat discovers desktop tools without opening a helper and needs local approval to use them', async t => {
+  const f = fixture(t);
+  f.controller.enable(true);
+  const desktop = offer(f);
+  const names = () => desktop.definitions().map(t => t.function.name);
+  assert.deepEqual(names(), ['cuppet_desktop_request_access', 'cuppet_desktop_observe', 'cuppet_desktop_wait', 'cuppet_desktop_act']);
+  for (const c of [call('observe'), call('wait', { contains: 'ready' }), call('act', { action: 'press', snapshotId: 1 }),
+    call('request_access', { app: 'A', index: 1 }), call('request_access', { app: 'A', screenshots: 'true' }),
+    call('request_access', { app: 'A', mode: 'full' }), call('request_access', { app: 'A\nShare once' })]) {
+    assert.equal((await desktop.execute(c)).success, false);
+  }
+  assert.deepEqual(f.requests, []);
+  const approval = await desktop.execute(call('request_access', { app: 'B' }));
+  assert.equal(approval.success, true, approval.output);
+  assert.deepEqual(f.requests, [{ op: 'list' }, { op: 'grant', index: 1, mode: 'observe', screenshots: false }]);
+  assert.deepEqual(names(), ['cuppet_desktop_observe', 'cuppet_desktop_wait']);
+  assert.equal((await desktop.execute(call('act', { action: 'press', snapshotId: 1 }))).success, false);
+  assert.equal((await desktop.execute(call('observe', { screenshot: true }))).success, false);
+  assert.equal((await desktop.execute(call('observe', { screenshot: false }))).success, true);
+  assert.equal(f.requests.length, 3);
+  f.stop();
+  assert.deepEqual(names(), []);
+  assert.equal((await desktop.execute(call('request_access', { app: 'A' }))).success, false);
+  assert.equal(f.requests.length, 3);
+});
+
+test('the global switch survives restarts but windows, approvals and activity do not', async t => {
+  const { mkdtemp, readFile, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'cuppet-access-pref-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const preferencePath = join(dir, 'desktop-use.json');
+  const start = () => fixture(t, { preferencePath });
+  for (const contents of ['{', '{"enabled":"true"}', '{"enabled":1}']) {
+    await writeFile(preferencePath, contents);
+    assert.equal(start().controller.state().enabled, false);
+  }
+  const f = start();
+  await f.send();
+  assert.deepEqual(JSON.parse(await readFile(preferencePath, 'utf8')), { enabled: true });
+  f.controller.stop();
+  const restarted = start();
+  assert.equal(restarted.controller.state().enabled, true);
+  assert.equal(restarted.controller.state().sharing, '');
+  assert.equal(restarted.controller.state().activity, null);
+  assert.equal((await offer(restarted).execute(call('observe'))).success, false);
+  assert.deepEqual(restarted.requests, []);
+  restarted.controller.enable(false);
+  assert.equal(start().controller.state().enabled, false);
+});
+
+test('local selection uses app identity, supports cycling and shares no window inventory', async t => {
+  const prompts = [];
+  const f = fixture(t, { confirm: async options => {
+    prompts.push(options);
+    return prompts.length === 1 ? 'next' : true;
+  } });
+  const create = f.controller.pipe;
+  f.controller.pipe = onExit => {
+    const pipe = create(onExit);
+    const request = pipe.request.bind(pipe);
+    pipe.request = async req => {
+      const reply = await request(req);
+      if (req.op === 'list') reply.result = {
+        windows: ['Safari · spoof', 'private title 1', 'private title 2'],
+        appNames: ['Different app', 'Safari', 'Safari'],
+      };
+      return reply;
+    };
+    return pipe;
+  };
+  f.controller.enable(true);
+  const desktop = offer(f);
+  const result = await desktop.execute(call('request_access', { app: 'safari', mode: 'foreground', screenshots: true }));
+  assert.equal(result.success, true, result.output);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0].detail, /private title 1/);
+  assert.match(prompts[1].detail, /private title 2/);
+  assert.match(prompts[1].detail, /screenshots/);
+  assert.equal(prompts[0].cancelId, 0);
+  assert.deepEqual(f.requests[1], { op: 'grant', index: 2, mode: 'foreground', screenshots: true });
+  assert.doesNotMatch(JSON.stringify([result, f.events]), /private title|spoof/);
+  assert.equal((await desktop.execute(call('request_access', { app: 'Different app' }))).success, false);
+  assert.equal((await desktop.execute(call('observe', { screenshot: true }))).contentItems.length, 2);
+  assert.equal((await desktop.execute(call('act', { action: 'press', snapshotId: 1, ref: 1 }))).success, true);
+  desktop.close();
+  assert.equal(f.controller.state().sharing, '');
+  assert.equal(f.controller.state().activity, null);
+});
+
+test('a rejected, unavailable or missing target cannot be retried, observed or controlled', async t => {
+  for (const reason of ['disabled', 'cancel', 'missing', 'plan', 'shortcut']) {
+    const f = fixture(t, {
+      ...(reason === 'cancel' && { confirm: async () => false }),
+      ...(reason === 'plan' && { request: async (method, params) =>
+        method === 'session.mode.get' ? { mode: 'plan' } : f.host.respond(params) }),
+      ...(reason === 'shortcut' && { shortcut: { register: () => false } }),
+    });
+    if (reason !== 'disabled') f.controller.enable(true);
+    const desktop = offer(f);
+    const denied = await desktop.execute(call('request_access', { app: reason === 'missing' ? 'Safari' : 'A' }));
+    assert.equal(denied.success, false, reason);
+    assert.deepEqual(desktop.definitions(), []);
+    assert.equal((await desktop.execute(call('request_access', { app: 'B' }))).success, false);
+    assert.equal((await desktop.execute(call('observe'))).success, false);
+    assert.deepEqual(f.requests.map(r => r.op), reason === 'disabled' ? [] : ['list']);
+    assert.equal(f.controller.state().sharing, '');
+  }
+});
+
+test('parallel chats can discover tools, but a pending or active window belongs to one turn', async t => {
+  for (const interrupt of ['disable', 'abort', 'close', 'stop']) {
+    const opened = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    const f = fixture(t, { confirm: options => { opened.resolve(options); return answer.promise; } });
+    f.controller.enable(true);
+    const a = offer(f);
+    const b = offer(f, 'kiro', 's2');
+    const pending = a.execute(call('request_access', { app: 'A' }));
+    const options = await opened.promise;
+    assert.equal((await a.execute(call('observe'))).success, false);
+    assert.equal((await b.execute(call('request_access', { app: 'B' }))).success, false);
+    b.close();
+    f.controller.stopSession('s2');
+    assert.equal(options.signal.aborted, false);
+    if (interrupt === 'disable') f.controller.enable(false);
+    if (interrupt === 'abort') f.signal.abort();
+    if (interrupt === 'close') a.close();
+    if (interrupt === 'stop') f.controller.stopSession('s1');
+    assert.equal(options.signal.aborted, true);
+    answer.resolve(true);
+    assert.equal((await pending).success, false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.requests.map(r => r.op), ['list']);
+    assert.deepEqual(f.lifecycle, ['closed']);
+    assert.equal(f.controller.state().sharing, '');
+  }
+});
+
+test('ordinary local Build messages in different projects request and use a window in one turn', { timeout: 15000 }, async t => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { RuntimeService } = await import('../src/runtime/service.mjs');
+  const dataDir = await mkdtemp(join(tmpdir(), 'cuppet-desktop-projects-'));
+  const f = fixture(t);
+  f.controller.enable(true);
+  const events = [];
+  const turns = [];
+  let finished;
+  const runtime = new RuntimeService({
+    databasePath: join(dataDir, 'chat.sqlite3'), dataDir,
+    emit(event) {
+      events.push(event);
+      if (event.type === 'run.finished') finished.resolve({ status: event.status, sharing: f.controller.state().sharing });
+    },
+    providerFactory: () => ({
+      async stream(messages, hooks) {
+        if (!hooks.executeTool) return { text: 'Title' };
+        const names = () => hooks.getTools().map(t => t.function.name).filter(name => name.startsWith('cuppet_desktop_'));
+        const before = names();
+        const observed = await hooks.executeTool(call('observe'));
+        const access = await hooks.executeTool(call('request_access', { app: 'B', mode: 'background' }));
+        const after = names();
+        const reply = await hooks.executeTool(call('observe'));
+        turns.push({ before, after, observed, access, reply, messages });
+        await hooks.onDelta('ok');
+        return { text: 'ok' };
+      },
+    }),
+  });
+  t.after(async () => {
+    await runtime.close();
+    await rm(dataDir, { force: true, recursive: true });
+  });
+  for (const [name, providerID] of [['one', 'codex'], ['two', 'claude-code'], ['three', 'kiro'], ['four', 'openai']]) {
+    const path = join(dataDir, name);
+    await mkdir(path);
+    const project = await runtime.handle('project.add-local', { path });
+    const { id: sessionId } = await runtime.handle('session.create', { projectId: project.id });
+    for (const [mode, local] of [['build', true], ['build', true], ['plan', true], ['build', false]]) {
+      await runtime.handle('session.mode.set', { sessionId, mode });
+      finished = Promise.withResolvers();
+      const start = f.requests.length;
+      await runtime.handle('session.send', {
+        sessionId, text: 'Use the app', provider: { providerID },
+        desktopEnabled: true, integrations: ['desktop'], grant: { token: 'spoof' },
+      }, local ? f.host : null);
+      assert.deepEqual(await finished.promise, { status: 'complete', sharing: '' });
+      const enabled = local && mode === 'build';
+      const turn = turns.at(-1);
+      assert.equal(turn.before.length, enabled ? 4 : 0);
+      assert.equal(turn.after.length, enabled ? 3 : 0);
+      assert.equal(turn.observed.success, false);
+      assert.equal(turn.access.success, enabled);
+      assert.equal(turn.reply.success, enabled);
+      assert.equal(turn.messages.some(m => m.role === 'system' && m.content.includes('cuppet_desktop_request_access')), enabled);
+      assert.deepEqual(f.requests.slice(start).map(req => req.op), enabled ? ['list', 'grant', 'observe'] : []);
+      if (enabled) assert.match(turn.reply.output, new RegExp(marker));
+    }
+    const history = await runtime.handle('session.get', { sessionId });
+    assert.doesNotMatch(JSON.stringify([events, history]), /RAW_TEST_MARKER|cuppet_desktop_request_access|QUJD/);
+  }
+  assert.equal(f.lifecycle.filter(v => v === 'confirm').length, 8);
+});
+
+test('native agent instructions include desktop guidance without changing ordinary browser or delegation access', async t => {
+  const f = fixture(t);
+  f.controller.enable(true);
+  const desktop = offer(f);
+  const tools = new ToolRuntime({
+    externalTools: { has: name => name === 'browser_observe', definitions: () => [{ function: { name: 'browser_observe' } }] },
+    appBrowser: { definitions: () => [{ function: { name: 'cuppet_browser_snapshot' } }] },
+  });
+  t.after(() => tools.close());
+  await tools.run({
+    sessionId: 's1', projectRoot: process.cwd(), projectId: 'p', desktop,
+    integrations: ['browserControl', 'appBrowser'], delegate: () => assert.fail('delegated during desktop use'),
+    nativeAgentInstructions: true, messages: [{ role: 'user', content: 'Use Safari' }],
+    adapter: {
+      async stream(messages, hooks) {
+        assert.match(messages[0].content, /cuppet_desktop_request_access/);
+        assert.doesNotMatch(messages[0].content, /CUPPET_TOOL_POLICY/);
+        const otherTools = ['browser_observe', 'cuppet_browser_snapshot', 'cuppet_delegate'];
+        const visible = name => hooks.getTools().some(t => t.function.name === name);
+        assert.ok(otherTools.every(visible));
+        assert.equal(await hooks.requestAgentPermission({ cuppetMcpTool: 'cuppet_desktop_request_access' }), 'once');
+        assert.equal((await hooks.executeTool(call('request_access', { app: 'A' }))).success, true);
+        await assert.rejects(hooks.requestAgentPermission({ cuppetMcpTool: 'cuppet_desktop_act' }), /denied/);
+        for (const name of otherTools) {
+          assert.equal(visible(name), false);
+          assert.equal((await hooks.executeTool({ id: 'initial', name, arguments: '{}' })).success, false);
+        }
+        return {};
+      },
+    },
+  });
+});
+
+test('text-only discovery never accepts an image grant or returns unsolicited pixels', async t => {
+  const f = fixture(t);
+  f.controller.enable(true);
+  const desktop = offer(f, 'openai');
+  const tools = desktop.definitions();
+  assert.equal(tools[0].function.parameters.properties.screenshots, undefined);
+  assert.equal((await desktop.execute(call('request_access', { app: 'A', screenshots: true }))).success, false);
+  assert.deepEqual(f.requests, []);
+  assert.equal((await desktop.execute(call('request_access', { app: 'A', mode: 'background' }))).success, true);
+  assert.equal((await desktop.execute(call('act', { action: 'click', x: 2, y: 3, snapshotId: 1 }))).success, false);
+  const observed = await desktop.execute(call('observe'));
+  assert.equal(observed.contentItems.length, 1);
+  assert.doesNotMatch(JSON.stringify(observed), /QUJD/);
+  desktop.close();
 });

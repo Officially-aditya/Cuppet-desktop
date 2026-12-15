@@ -23,11 +23,11 @@ export function DesktopSettings() {
         <div className="integration-title-row">
           <strong>Desktop use</strong>
           <span className={'settings-status-pill compact' + (state?.enabled ? '' : ' muted')}>
-            {state?.enabled ? 'On for this launch' : 'Off'}
+            {state?.enabled ? 'On' : 'Off'}
           </span>
         </div>
         <span>
-          Share one app or browser window for one Build message. Cuppet takes individual screenshots only when you allow them.
+          Agents in any project can ask to use an open window. You approve each Build message and choose whether to allow screenshots.
         </span>
         <div className="desktop-permissions">
           {state && !state.ready
@@ -55,7 +55,7 @@ export function DesktopSettings() {
           type="checkbox"
           role="switch"
           aria-label="Desktop use"
-          disabled={!state?.ready || (!state.enabled && !state.accessibility)}
+          disabled={!state?.enabled && (!state?.ready || !state.accessibility)}
           checked={Boolean(state?.enabled)}
           onChange={(e) =>
             void window.cuppet.desktop

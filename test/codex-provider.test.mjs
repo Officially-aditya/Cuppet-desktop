@@ -514,3 +514,43 @@ test('Codex cannot authorize Safari, including a cached or unsolicited Computer 
     assert.equal(client.closeCount, 0);
   } finally { await runtime.close(); }
 });
+
+test('managed Codex can request desktop access only from the advertised parent turn', { timeout: 5000 }, async t => {
+  const { DesktopHost } = await import('../src/runtime/desktop-use.mjs');
+  const client = new FakeCodexClient({ toolCall: false });
+  const runtime = new JournaledToolRuntime({ db: {}, emit: () => {} });
+  const signal = new AbortController().signal;
+  const requests = [];
+  const host = new DesktopHost(event => {
+    if (event.type !== 'desktop.request') return;
+    requests.push(event.request.op);
+    host.respond({ ...event, reply: { ok: true, result: { nodes: [], snapshotId: 1 } } });
+  });
+  const sessionId = 'codex-desktop';
+  const desktop = host.offer({ sessionId, providerID: 'codex', signal, allowed: () => true });
+  t.after(async () => { desktop.close(); await runtime.close(); });
+  const finish = client.finish.bind(client);
+  const invoke = (id, threadId, tool, args) => client.emit('request', {
+    id, method: 'item/tool/call', params: { threadId, turnId: 'turn-1', callId: 'call-' + id, tool, arguments: args },
+  });
+  client.finish = () => setImmediate(() => {
+    invoke(501, 'child', 'cuppet_desktop_request_access', { app: 'Safari' });
+    invoke(502, 'thread-1', 'cuppet_desktop_request_access', { app: 'Safari' });
+  });
+  client.respond = (id, result) => {
+    client.responses.push({ id, result });
+    if (id === 502) invoke(503, 'thread-1', 'cuppet_desktop_observe', {});
+    else finish();
+  };
+  await runtime.run({
+    adapter: new CodexSubscriptionProvider({ providerID: 'codex', codexLaunch: { command: 'fake' }, clientFactory: () => client }),
+    messages: [{ role: 'user', content: 'Use Safari' }], sessionId, projectRoot: process.cwd(), desktop, signal,
+    onDelta: async () => {},
+  });
+  assert.match((await client.startedTurn.promise).input[0].text, /cuppet_desktop_request_access/);
+  const names = client.threadParams.dynamicTools.map(tool => tool.name).filter(name => name.startsWith('cuppet_desktop_'));
+  assert.deepEqual(names, ['cuppet_desktop_request_access', 'cuppet_desktop_observe', 'cuppet_desktop_wait', 'cuppet_desktop_act']);
+  assert.match(client.responses[0].error.message, /parent turn/);
+  assert.deepEqual(client.responses.slice(1).map(r => r.result.success), [true, true]);
+  assert.deepEqual(requests, ['access', 'observe']);
+});
