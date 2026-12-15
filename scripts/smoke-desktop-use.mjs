@@ -20,6 +20,7 @@ app.whenReady().then(async () => {
   const options = { root, provider: () => ({ providerID: 'codex' }), notify: () => {} };
   let controller;
   try {
+    if (process.platform === 'darwin') assert.ok(app.dock.isVisible(), 'Expected a regular Mac app before sharing');
     const probe = new DesktopController(options);
     const status = await probe.status();
     assert.equal(status.ready, true);
@@ -54,12 +55,17 @@ app.whenReady().then(async () => {
     assert.ok(globalShortcut.isRegistered(STOP_KEY));
     const [indicator] = BrowserWindow.getAllWindows();
     assert.ok(indicator.isVisible() && indicator.isAlwaysOnTop());
+    if (process.platform === 'darwin') {
+      assert.ok(indicator.isVisibleOnAllWorkspaces(), 'Stop must follow the user across Spaces');
+      assert.ok(app.dock.isVisible(), 'Desktop Use hid the app from the Dock while sharing');
+    }
     assert.equal(await indicator.webContents.executeJavaScript("document.querySelectorAll('img').length"), 0);
     assert.match(await indicator.webContents.executeJavaScript('document.body.innerText'), /Sample <img src=x>/);
     await indicator.webContents.executeJavaScript("document.querySelector('a').click()").catch(() => {});
     for (let i = 0; i < 60 && controller.state().sharing; i++) await sleep(25);
     assert.equal(controller.state().sharing, '');
     assert.equal(globalShortcut.isRegistered(STOP_KEY), false);
+    if (process.platform === 'darwin') assert.ok(app.dock.isVisible(), 'Stop left the app hidden from the Dock');
     assert.deepEqual(
       actions.map((a) => a.op),
       ['list', 'grant', 'close'],

@@ -11,12 +11,14 @@ export async function showDesktopIndicator(title, stop) {
     frame: false,
     resizable: false,
     alwaysOnTop: true,
-    skipTaskbar: true,
+    ...(process.platform === 'darwin' ? { type: 'panel' } : { skipTaskbar: true }),
     backgroundColor: '#192324',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   win.setAlwaysOnTop(true, 'floating');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // The Mac panel can float over full-screen apps. Letting Electron change
+  // the process type here hides all of Cuppet from the Dock and Cmd-Tab.
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   win.on('closed', stop);
   win.webContents.on('render-process-gone', stop);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
