@@ -5,6 +5,7 @@ use std::cell::Cell;
 struct Fake {
     changed: Cell<bool>,
     lost: Cell<bool>,
+    lose_access_on_capture: bool,
     replaced: Cell<bool>,
     secret: Cell<bool>,
     input: Cell<bool>,
@@ -63,9 +64,24 @@ impl Window for Fake {
         }
     }
     fn capture(&self, _: Bounds) -> Result<String> {
+        if self.lose_access_on_capture {
+            self.lost.set(true);
+        }
         Ok(format!("image{}", self.frame.get()))
     }
 }
+#[test]
+fn losing_access_during_capture_discards_the_frame_and_previous_references() {
+    let mut s = session(Mode::Background, true);
+    s.observe(true).unwrap();
+    s.target.lose_access_on_capture = true;
+    assert_eq!(s.observe(true), Err(LOST));
+    assert!(s.previous.is_none());
+    assert_eq!(s.count, 1);
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(LOST));
+    assert_eq!(s.target.calls.get(), 0);
+}
+
 fn session(mode: Mode, screenshots: bool) -> Session<Fake> {
     let mut e = Engine::<Fake>::default();
     assert!(e.run(Request::Observe { screenshot: false }).is_err());

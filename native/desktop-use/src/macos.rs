@@ -2,8 +2,8 @@ use super::*;
 use block2::RcBlock;
 use objc2::{rc::Retained, AnyThread};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
-use objc2_core_graphics::{CGDataProvider, CGImage};
-use objc2_foundation::NSError;
+use objc2_core_graphics::{CGDataProvider, CGImage, CGRectIntersectsRect};
+use objc2_foundation::{NSError, NSRect};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
 };
@@ -381,6 +381,30 @@ impl Target {
         }
     }
 }
+// Stage Manager can report an off-display thumbnail as "on screen" even
+// while Accessibility still reports the full window at its old position.
+fn check_capture_frame(frame: NSRect, displays: impl IntoIterator<Item = NSRect>) -> Result<()> {
+    if displays.into_iter().any(|d| CGRectIntersectsRect(frame, d)) {
+        Ok(())
+    } else {
+        Err("Bring the window onto a visible desktop and share it again")
+    }
+}
+
+#[test]
+fn capture_needs_a_display_but_accepts_negative_and_partial_bounds() {
+    use objc2_foundation::{NSPoint, NSSize};
+    let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+    let displays = [rect(0., 0., 1470., 956.), rect(-1920., -290., 1920., 1080.)];
+    let window = rect(-1500., 90., 740., 540.);
+    assert!(check_capture_frame(window, displays).is_ok());
+    assert!(check_capture_frame(window, [displays[0]]).is_err());
+    assert!(check_capture_frame(window, []).is_err());
+    assert!(check_capture_frame(rect(-2243., 387., 115., 106.), displays).is_err());
+    assert!(check_capture_frame(rect(1469., 50., 200., 200.), displays).is_ok());
+    assert!(check_capture_frame(rect(1470., 50., 200., 200.), displays).is_err());
+}
+
 impl Window for Target {
     type Element = Handle;
     fn list() -> Result<Vec<Self>> {
@@ -555,21 +579,35 @@ impl Window for Target {
             if !CGPreflightScreenCaptureAccess() || !objc2::available!(macos = 14.2) {
                 return Err("Screen Recording or macOS 14.2 is required");
             }
+            // Connect to WindowServer on the main thread. Initializing Core Graphics
+            // inside ScreenCaptureKit's content-filter callback can abort the process.
+            if objc2_core_graphics::CGMainDisplayID() == 0 {
+                return Err("No main display available");
+            }
             let id = self.window.window_id()?;
             let pid = self.app.processIdentifier();
             let (tx, rx) = mpsc::channel();
             let block = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
-                let found = content.as_ref().and_then(|c| {
-                    c.windows().iter().find(|w| {
-                        w.windowID() == id
-                            && w.owningApplication()
-                                .is_some_and(|app| app.processID() == pid)
-                    })
+                let Some(content) = content.as_ref() else {
+                    let _ = tx.send(Err("macOS could not list shareable windows"));
+                    return;
+                };
+                let found = content.windows().iter().find(|w| {
+                    w.windowID() == id
+                        && w.owningApplication()
+                            .is_some_and(|app| app.processID() == pid)
                 });
                 let Some(window) = found else {
                     let _ = tx.send(Err(LOST));
                     return;
                 };
+                if let Err(reason) = check_capture_frame(
+                    window.frame(),
+                    content.displays().iter().map(|display| display.frame()),
+                ) {
+                    let _ = tx.send(Err(reason));
+                    return;
+                }
                 let filter = SCContentFilter::initWithDesktopIndependentWindow(
                     SCContentFilter::alloc(),
                     &window,
@@ -584,8 +622,10 @@ impl Window for Target {
                 let done = RcBlock::new(move |img: *mut CGImage, _: *mut NSError| {
                     let result = (|| {
                         let img = img.as_ref();
-                        if img.is_none()
-                            || CGImage::width(img) != b.w as usize
+                        if img.is_none() {
+                            return Err("macOS could not capture the window. Make it visible and share it again");
+                        }
+                        if CGImage::width(img) != b.w as usize
                             || CGImage::height(img) != b.h as usize
                             || CGImage::bits_per_pixel(img) != 32
                         {
@@ -607,7 +647,10 @@ impl Window for Target {
             let image = rx
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(|_| LOST)??;
-            if self.window.window_id()? != id || self.window.bounds()? != b {
+            if !CGPreflightScreenCaptureAccess()
+                || self.window.window_id()? != id
+                || self.window.bounds()? != b
+            {
                 return Err(LOST);
             }
             Ok(image)

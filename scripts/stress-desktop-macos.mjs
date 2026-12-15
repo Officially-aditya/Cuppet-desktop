@@ -1,0 +1,232 @@
+// Opt-in, local only. Use the production picker, controller, IPC and Rust binary.
+// Simulate the UI and provider. Never approve a window outside the test fixture.
+import { app, nativeImage } from 'electron';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { DesktopController } from '../src/main/desktop-use-controller.mjs';
+
+assert.equal(process.platform, 'darwin', 'Requires a graphical macOS session');
+const root = process.argv[2] || fileURLToPath(new URL('../vendor/', import.meta.url));
+const dir = mkdtempSync(join(tmpdir(), 'desktop-stress-'));
+const title = 'Fixture ' + randomUUID();
+const bundleId = 'test.framecheck.' + randomUUID();
+const bundle = join(dir, 'FrameCheck.app');
+const signal = (name) => writeFileSync(join(dir, name), '');
+const sessionId = randomUUID();
+const provider = { providerID: 'codex' };
+let fixture, token, reply, selected, child, exit;
+let sessions = 0;
+const timings = [];
+
+async function waitForFixture(name) {
+  for (let i = 0; i < 100; i++) {
+    assert.equal(fixture.exitCode ?? fixture.signalCode, null, 'Temporary app exited before ' + name);
+    if (existsSync(join(dir, name))) return;
+    await sleep(100);
+  }
+  throw new Error('Temporary app did not signal ' + name);
+}
+
+async function helperExit() {
+  const timeout = AbortSignal.timeout(3000);
+  return Promise.race([
+    exit,
+    once(timeout, 'abort').then(() => assert.fail('Helper ' + child.pid + ' did not exit within 3 seconds')),
+  ]);
+}
+
+const controller = new DesktopController({
+  root,
+  provider: () => provider,
+  notify() {},
+  confirm: async ({ detail }) => detail.startsWith(selected + '\n'),
+  shortcut: { register: () => true, unregister() {} },
+  indicator: async () => ({ activity() {}, close() {} }),
+  request: async (method, params) => {
+    if (method === 'session.mode.get') return { mode: 'build' };
+    if (method === 'desktop.send') token = params.grant.token;
+    else if (method === 'desktop.respond') reply = params.reply;
+    else assert.equal(method, 'desktop.stop');
+    return true;
+  },
+});
+
+async function start(screenshots = true) {
+  // Track only the real helper started by this picker and await its OS exit.
+  const children = channel('child_process');
+  child = undefined;
+  const track = ({ process: p }) => {
+    p.once('spawn', () => {
+      if (p.spawnfile !== controller.binary) return;
+      child = p;
+      exit = once(child, 'exit');
+    });
+  };
+  children.subscribe(track);
+  const { selection, windows } = await controller.list().finally(() => children.unsubscribe(track));
+  assert.ok(child?.pid);
+  const matches = windows.filter((w) => w.startsWith('FrameCheck · ' + bundleId + ' · ') && w.endsWith(' · ' + title));
+  assert.equal(matches.length, 2, 'Expected exactly two temporary windows');
+  const x = (w) => Number(w.match(/ · \((-?\d+), /)?.[1]);
+  matches.sort((a, b) => x(a) - x(b));
+  assert.ok(x(matches[0]) < x(matches[1]), 'Unexpected test geometry ' + matches);
+  selected = matches[0];
+  await controller.send(
+    { provider, sessionId },
+    { selection, index: windows.indexOf(selected), mode: 'observe', screenshots },
+  );
+  sessions++;
+  console.log('Session', sessions, 'pid', child.pid, new Date().toISOString());
+}
+
+function observe(screenshot = true) {
+  reply = undefined;
+  return controller.handle({
+    type: 'desktop.request',
+    sessionId,
+    token,
+    providerID: provider.providerID,
+    requestId: randomUUID(),
+    request: { op: 'observe', screenshot },
+  });
+}
+
+async function capture(snapshotId, resized = false) {
+  const startTime = performance.now();
+  await observe();
+  if (!reply) {
+    const [code, signal] = await helperExit();
+    throw new Error('Helper exited during capture: ' + (signal || code));
+  }
+  assert.ok(reply.ok, reply.error);
+  const { image, width, height, nodes } = reply.result;
+  assert.equal(reply.result.snapshotId, snapshotId);
+  assert.ok(nodes.some((n) => n.label === title));
+  assert.equal(width, resized ? 420 : 320);
+  const png = nativeImage.createFromBuffer(Buffer.from(image, 'base64'));
+  assert.deepEqual(png.getSize(), { width, height });
+  const bitmap = png.toBitmap();
+  // Sample the overlap with the red decoy. NativeImage uses BGRA on macOS.
+  for (const x of [0.1, 0.5, 0.75]) {
+    const i = (Math.floor(height / 2) * width + Math.floor(width * x)) * 4;
+    const [blue, green, red] = bitmap.subarray(i, i + 3);
+    assert.ok(
+      red < 100 && (resized ? green > 180 && blue < 100 : blue > 180 && green < 100),
+      'Wrong window or stale frame: RGB ' + [red, green, blue],
+    );
+  }
+  timings.push(performance.now() - startTime);
+}
+
+async function finished() {
+  assert.equal(controller.state().sharing, '');
+  const [code, signal] = await helperExit();
+  assert.ok(signal === 'SIGKILL' || code === 0, 'Unexpected helper exit: ' + (signal || code));
+  assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+}
+
+async function stress() {
+  const status = await controller.status();
+  assert.ok(
+    status.ready && status.accessibility && status.screen,
+    'Stage the helper and grant Accessibility and Screen Recording to the launching app first',
+  );
+  controller.enable(true);
+  const source = fileURLToPath(new URL('./fixtures/desktop-windows.js', import.meta.url));
+  execFileSync('/usr/bin/osacompile', ['-l', 'JavaScript', '-o', bundle, source]);
+  // The picker excludes applications without a bundle identifier.
+  execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', bundleId, join(bundle, 'Contents/Info.plist')]);
+  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', bundle]);
+  fixture = spawn(join(bundle, 'Contents/MacOS/applet'), [], {
+    env: { ...process.env, FIXTURE_DIR: dir, FIXTURE_TITLE: title },
+    stdio: 'inherit',
+  });
+  await once(fixture, 'spawn');
+  await waitForFixture('ready');
+  for (let i = 0; i < 10; i++) {
+    await start();
+    for (let id = 1; id <= 5; id++) await capture(id);
+    await controller.handle({ type: 'desktop.closed', token });
+    await finished();
+  }
+  await start();
+  for (let id = 1; id <= 500; id++) {
+    await capture(id);
+    if (id % 100 === 0) {
+      const rss = execFileSync('/bin/ps', ['-o', 'rss=', '-p', String(child.pid)], { encoding: 'utf8' });
+      console.log('Snapshots', id, 'RSS KiB', rss.trim());
+    }
+  }
+  await observe();
+  assert.ok(reply?.fatal && reply.error === 'Session limit reached');
+  await finished();
+
+  let interrupted = 0;
+  // A cold request can spend its entire time initializing. Warm each process
+  // first, then interrupt requests at different points in a typical frame.
+  const median = [...timings].sort((a, b) => a - b)[Math.floor(timings.length / 2)];
+  for (const fraction of [0, 0.25, 0.5, 0.65, 0.8]) {
+    await start();
+    await capture(1);
+    const pending = observe();
+    if (fraction) await sleep(median * fraction);
+    const prior = reply;
+    if (fraction === 0.5) controller.stopSession(sessionId);
+    else controller.stop();
+    await pending;
+    await finished();
+    assert.ok(reply === prior, 'A reply arrived after Stop');
+    if (prior) assert.ok(prior.ok, prior.error);
+    else interrupted++;
+  }
+  assert.ok(interrupted > 0, 'No in-flight capture requests were interrupted');
+  await start(false);
+  await observe(false);
+  assert.ok(reply?.ok && !reply.result.image);
+  await observe();
+  assert.ok(reply?.fatal && reply.error === 'Screenshots were not approved');
+  await finished();
+
+  await start();
+  await capture(1);
+  signal('resize');
+  await waitForFixture('resized');
+  await capture(2, true);
+  signal('close');
+  await waitForFixture('closed');
+  await observe();
+  assert.ok(reply?.fatal && reply.error.startsWith('Window closed'));
+  await finished();
+  timings.sort((a, b) => a - b);
+  const ms = (p) => Math.round(timings[Math.floor((timings.length - 1) * p)]);
+  console.log({ sessions, frames: timings.length, interrupted, medianMs: ms(0.5), p95Ms: ms(0.95), maxMs: ms(1) });
+}
+
+app.setPath('userData', dir);
+app.on('window-all-closed', () => {});
+app.whenReady().then(async () => {
+  let code = 1;
+  try {
+    await stress();
+    code = 0;
+  } catch (error) {
+    console.error(error.stack);
+  } finally {
+    controller.stop();
+    if (fixture?.pid && fixture.exitCode === null && !fixture.signalCode) {
+      signal('quit');
+      await Promise.race([once(fixture, 'exit'), sleep(1500)]);
+      if (fixture.exitCode === null && !fixture.signalCode) fixture.kill();
+    }
+    rmSync(dir, { recursive: true, force: true });
+    app.exit(code);
+  }
+});
