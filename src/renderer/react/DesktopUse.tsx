@@ -27,7 +27,7 @@ export function DesktopSettings() {
           </span>
         </div>
         <span>
-          Share one window from the composer for a single Build message. Review access before sending. Screenshots are optional.
+          Share one app or browser window for one Build message. Cuppet takes individual screenshots only when you allow them.
         </span>
         <div className="desktop-permissions">
           {state && !state.ready
@@ -69,8 +69,8 @@ export function DesktopSettings() {
   );
 }
 
-type Props = { select: (value?: DesktopChoice) => void; disabled: boolean };
-export function DesktopPicker({ select, disabled }: Props) {
+type Props = { draft: string; select: (value?: DesktopChoice) => void; disabled: boolean };
+export function DesktopPicker({ draft, select, disabled }: Props) {
   const [state, setState] = useState<DesktopStatus>();
   const modal = useRef<HTMLDialogElement>(null);
   const [list, setList] = useState<Awaited<ReturnType<typeof window.cuppet.desktop.list>>>();
@@ -97,14 +97,26 @@ export function DesktopPicker({ select, disabled }: Props) {
       unsubscribe();
     };
   }, [select]);
-  if (!state?.enabled) return null;
+  // A mention only offers the picker. It never chooses a target or grants access.
+  const browser = !disabled && /\b(Safari|Firefox|Chrome|Microsoft Edge|Brave Browser)\b/i.exec(draft)?.[0];
+  const [picking, setPicking] = useState(false);
+  useEffect(() => {
+    if (!picking || !state?.enabled || state.sharing) return;
+    let active = true;
+    void window.cuppet.desktop.list().then(
+      windows => { if (active) setList(windows); },
+      e => { if (active) setError(e instanceof Error ? e.message : 'Window selection failed.'); },
+    );
+    return () => { active = false; };
+  }, [picking, state?.enabled, state?.sharing]);
+  if (!state || (!state.enabled && !browser && !picking)) return null;
   if (state.sharing)
     return (
       <button type="button" className="desktop-stop" title={state.sharing} onClick={() => void window.cuppet.desktop.stop()}>
         ● Stop sharing
       </button>
     );
-  async function open() {
+  function open() {
     select();
     setList(undefined);
     setIndex(-1);
@@ -112,33 +124,32 @@ export function DesktopPicker({ select, disabled }: Props) {
     setMode('observe');
     setError('');
     modal.current?.showModal();
-    try {
-      setList(await window.cuppet.desktop.list());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Window selection failed.');
-    }
+    setPicking(true);
   }
   return (
     <>
       <button
         type="button"
-        className="composer-attach-button"
+        className={browser ? 'composer-integration-chip desktop-suggestion' : 'composer-attach-button'}
         aria-label="Share a desktop window"
         disabled={disabled}
         title="Share a desktop window for this message"
-        onClick={() => void open()}
+        onClick={open}
       >
-        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" stroke="currentColor" strokeWidth="1.5">
-          <rect x="2" y="3" width="16" height="11" rx="2" />
-          <path d="M10 14v3m-4 0h8" />
-        </svg>
+        {browser ? 'Share ' + browser + ' window' : (
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" stroke="currentColor" strokeWidth="1.5">
+            <rect x="2" y="3" width="16" height="11" rx="2" />
+            <path d="M10 14v3m-4 0h8" />
+          </svg>
+        )}
       </button>
-      <dialog className="desktop-picker" aria-label="Share a window" ref={modal}>
+      <dialog className="desktop-picker" aria-label="Share a window" ref={modal} onClose={() => setPicking(false)}>
         <h3>Share a window</h3>
-        <p>Choose a test window without private data. Only this message can use it.</p>
+        <p>Choose a window for this message only. For browsers, use a separate window without private tabs or sensitive data.</p>
+        {!state.enabled && <DesktopSettings />}
         {error && <p role="alert">{error}</p>}
-        {!error && !list && <p role="status">Finding windows…</p>}
-        {list &&
+        {state.enabled && !error && !list && <p role="status">Finding windows…</p>}
+        {state.enabled && list &&
           (list.windows.length ? (
             <>
               <label>
@@ -173,7 +184,7 @@ export function DesktopPicker({ select, disabled }: Props) {
               </label>
             </>
           ) : (
-            <p>No supported windows found. Open a test app and try again.</p>
+            <p>No supported windows found. Open the app or browser and try again.</p>
           ))}
         <footer>
           <button type="button" className="ghost-button" onClick={() => modal.current?.close()}>
@@ -182,7 +193,7 @@ export function DesktopPicker({ select, disabled }: Props) {
           <button
             type="button"
             className="primary-button"
-            disabled={index < 0 || disabled || !list}
+            disabled={!state.enabled || index < 0 || disabled || !list}
             onClick={() => {
               if (list) select({ index, selection: list.selection, mode, screenshots, label: list.windows[index] });
               modal.current?.close();

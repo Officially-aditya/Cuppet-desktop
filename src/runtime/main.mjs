@@ -14,7 +14,6 @@ import { cleanupOwnedProviderSessions } from './providers/session-cleanup.mjs';
 import { readSessionEdits } from './session-edited-files.mjs';
 import { BrowserControlManager } from './browser-control-manager.mjs';
 import { DesktopHost } from './desktop-use.mjs';
-import { SafariApprovalHost, localSafariPrompt } from './safari-approval.mjs';
 import { AppBrowserHost } from './app-browser.mjs';
 import { McpServerManager } from './mcp-manager.mjs';
 import { TurnStore } from './turn-store.mjs';
@@ -119,7 +118,6 @@ const tst = new RuntimeTstManager({
 const browserControl = new BrowserControlManager({ emit });
 // Private integration requests go to Electron main without storage or remote fan-out.
 const desktop = new DesktopHost(event => write({ kind: 'event', event }));
-const safari = new SafariApprovalHost(event => write({ kind: 'event', event }));
 const appBrowser = new AppBrowserHost({ emit: (event) => write({ kind: 'event', event }) });
 const mcp = new McpServerManager({ emit });
 const runtimeService = new RuntimeService({ database: receiptDatabase.database, databasePath, dataDir, emit, tst, browserControl, appBrowser, mcp, runState, providerRuntimeManager });
@@ -135,7 +133,7 @@ const service = {
     if ((method === 'project.remove' || method === 'project.relocate') && params.projectId) await tst.unregisterProject(params.projectId).catch(() => undefined);
     return result;
   },
-  async close() { safari.close(); desktop.close(); appBrowser.close(); await Promise.all([runtimeService.close(), tst.close(), browserControl.close(), mcp.close()]); },
+  async close() { desktop.close(); appBrowser.close(); await Promise.all([runtimeService.close(), tst.close(), browserControl.close(), mcp.close()]); },
 };
 remote = new RemoteManager({ dataDir, call: (method, params, context) => handle(method, params, context), emit });
 const purgeTimer = setInterval(() => {
@@ -148,16 +146,6 @@ purgeTimer.unref?.();
 // calls the ordinary runtime dispatcher below and cannot select this route.
 async function handleLocal(method, params = {}, context = {}) {
   switch (method) {
-    case 'safari-approval.respond': return safari.respond(params);
-    case 'session.send': {
-      const interactive = supervised && process.platform === 'darwin' && process.env.CUPPET_USER_DATA_DIR &&
-        process.env.CUPPET_NONINTERACTIVE !== '1' && process.env.CUPPET_PROVIDER_BENCHMARK !== '1';
-      if (!interactive) return handle(method, params, context);
-      return handle(method, {
-        ...params,
-        [localSafariPrompt]: (sessionId, signal) => safari.request({ signal, title: localState.getSessionSummary(sessionId)?.title }),
-      }, context);
-    }
     case 'desktop.respond': return desktop.respond(params);
     case 'desktop.stop': desktop.stop(params.token); return true;
     case 'desktop.send': {

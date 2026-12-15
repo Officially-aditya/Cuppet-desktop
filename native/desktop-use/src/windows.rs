@@ -163,7 +163,9 @@ impl Window for Target {
                     continue;
                 };
                 let Ok(b) = bounds(hwnd) else { continue };
-                if name.is_empty() {
+                // UIA supplies only a display name here. Keep the self-window
+                // exclusion even when there is no executable identity.
+                if name.is_empty() || blocked(&name.to_string()) {
                     continue;
                 }
                 let title = format!("{} · PID {} ({}, {})", name, pid, b.x, b.y);

@@ -11,6 +11,17 @@ const STARTUP_TIMEOUT_MS = 12_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_STDERR = 16 * 1024;
 
+// Apply before initialize, including for probe threads and child threads. The
+// bundled browser plugin and legacy node_repl can also start Computer Use.
+// Override the whole server table: enabled=false alone is an invalid transport
+// on machines without a matching entry. Never edit the user's Codex profile.
+const desktopOverrides = [
+  ...['unified-computer-use', 'computer-use', 'browser'].map(name => `plugins.${name}@openai-bundled.enabled=false`),
+  ...['cua_repl', 'computer-use', 'node_repl'].map(name => `mcp_servers.${name}={command="disabled",enabled=false}`),
+  // ChatGPT can install a global SkyComputerUseClient turn-ended command.
+  'notify=[]',
+].flatMap(value => ['-c', value]);
+
 export class CodexAppServerClient extends EventEmitter {
   #command;
   #args;
@@ -25,7 +36,7 @@ export class CodexAppServerClient extends EventEmitter {
     super();
     if (!command) throw new Error('Codex app-server command is required');
     this.#command = command;
-    this.#args = Array.isArray(args) ? [...args] : [];
+    this.#args = [...(Array.isArray(args) ? args : []), ...desktopOverrides];
     this.#env = providerProcessEnvironment(env);
   }
 

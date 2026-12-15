@@ -148,10 +148,14 @@ fn sensitive(s: &str) -> bool {
     .iter()
     .any(|t| s.contains(t))
 }
-fn blocked(s: &str) -> bool {
+fn blocked(application: &str) -> bool {
+    application.to_lowercase().contains("cuppet") || protected_title(application)
+}
+// Titles can include the name of a project open in a browser. Check Cuppet
+// against the application itself while still excluding sensitive windows.
+fn protected_title(s: &str) -> bool {
     let s = s.to_lowercase();
     [
-        "cuppet",
         "keychain",
         "1password",
         "bitwarden",
@@ -162,11 +166,6 @@ fn blocked(s: &str) -> bool {
         "securityagent",
         "polkit",
         "pinentry",
-        "chrome",
-        "firefox",
-        "safari",
-        "msedge",
-        "brave browser",
     ]
     .iter()
     .any(|t| s.contains(t))
@@ -388,7 +387,7 @@ impl<W: Window> Engine<W> {
             Request::List {} => {
                 self.choices = W::list()?
                     .into_iter()
-                    .filter(|w| !blocked(&w.title()))
+                    .filter(|w| !protected_title(&w.title()))
                     .take(128)
                     .collect();
                 Ok(

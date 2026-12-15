@@ -23,15 +23,17 @@ The picker expires after two minutes. Access ends on completion, cancellation, d
 - **Windows** uses UI Automation, window-specific messages and PrintWindow. Elevated apps, applications ignoring posted messages and hardware-accelerated surfaces can fail or return a blank frame.
 - **Linux** requires libatspi and an accessible application. The visual path requires X11, a compositor, XComposite and an unambiguous match between AT-SPI and the X11 client. Foreground mode also requires XScreenSaver idle information. Wayland is limited to accessible controls where the desktop permits the Stop shortcut. There is no Wayland screen or input portal integration.
 
-No backend promises a second independent cursor or universal app support. The picker lists existing eligible windows. It does not launch apps. Browser work belongs in Cuppet's browser tools.
+No backend promises a second independent cursor or universal app support. The picker lists existing eligible windows. It does not launch apps.
 
-## Safari with Codex on macOS
+## Safari and other browser windows
 
-When Codex's Computer Use plugin is available, ask for Safari in a new local Build message. Cuppet shows a native approval dialog naming the chat. **Allow for This Turn** lets Codex read and control Safari, including signed-in pages and other tabs. Stop the chat to end access early. Cancel is the default. Full Access cannot approve the prompt.
+Open a separate browser window with just the page you intend to share. In an idle Build chat, type “Use Safari to inspect this page” and click **Share Safari window**, or use the monitor button. Enable Desktop use if needed, select the exact window and choose **Observe only** or a control mode. Review the optional screenshots checkbox, then click **Use for this message**. Send your message and confirm **Share once**. Mentioning a browser in text never grants access.
 
-This permission applies to Safari through the plugin. It leaves the window picker, browser extensions and macOS privacy permissions unchanged. Remote messages, queued messages, Plan mode and delegated agents cannot request it. Cuppet does not save the decision for future turns.
+The permission covers the window, including any tabs, signed-in content and pages that appear in it during the turn. A new window or popup requires another selection. Stop before handling passwords, payments or sensitive confirmations. Some browser controls and web pages expose incomplete accessibility information. Desktop use stops on sensitive controls or loss of the selected window. For a new task, share the window again.
 
-When a turn uses Computer Use, Cuppet shuts down that chat's Codex app-server and its capture helpers before reporting completion, including when the turn fails or you stop it. The next message starts a fresh server and keeps your chat history. Other chats stay open.
+All providers use the same Cuppet desktop tools. Cuppet's Rust helper reads accessibility data and takes individual, window-scoped screenshots on request and when verifying visual actions. It starts no continuous recording. Completion, failure, cancellation and Stop close the helper and the indicator. Cuppet does not terminate any shared ChatGPT service.
+
+The Cuppet-launched Codex app-server disables the bundled Computer Use and browser plugins, their legacy MCP transports (including `node_repl`) and the external turn notification command. These overrides apply only to that process. Your Codex profile and standalone apps are unchanged. Cuppet's separate Chrome integration and workspace browser remain available on ordinary messages. Neither is offered as an alternative during a desktop grant.
 
 ## Data and authority
 

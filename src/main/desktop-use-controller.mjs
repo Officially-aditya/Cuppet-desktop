@@ -135,15 +135,19 @@ export class DesktopController {
     )
       throw new Error('Select a desktop window again.');
     a.confirming = true;
+    a.sessionId = params.sessionId;
+    a.prompt = new AbortController();
     const providerID = providerId(params.provider);
     try {
       if (!providerID || (screenshots && !imageProviders.has(providerID)))
         throw new Error('This provider does not support desktop images.');
       const current = await this.request('session.mode.get', { sessionId: params.sessionId });
       if (current.mode !== 'build') throw new Error('Desktop use requires Build mode.');
+      if (this.#active !== a) throw stopped();
       a.label = a.windows[index];
       const ok = await this.confirm({
         type: 'warning',
+        signal: a.prompt.signal,
         title: 'Share a window with Cuppet?',
         message: labels[mode] + ' · ' + providerID,
         detail: [
@@ -152,7 +156,8 @@ export class DesktopController {
           'For this message only, the provider can read window text' +
             (screenshots ? ' and receive screenshots' : '') +
             (mode === 'observe' ? '.' : ' and operate this window. Actions can change data.'),
-          'Share only a trusted test window without secrets or sensitive workflows. Provider logs and chat replies may include what it sees.',
+          'For a browser, this includes other tabs in the window and any signed-in pages opened here. Use a separate window without private tabs.',
+          'Provider logs and replies may include shared content. Stop before handling secrets or sensitive confirmations.',
           '',
           'Stop with ' + STOP_KEY + ' or the floating Stop button.',
         ].join('\n'),
@@ -168,7 +173,6 @@ export class DesktopController {
       a.timer = setTimeout(() => this.stop(a), 600000);
       a.live = true;
       a.token = randomUUID();
-      a.sessionId = params.sessionId;
       a.providerID = providerID;
       a.indicator = await this.indicator(labels[mode] + ' · ' + a.label, () => this.stop(a));
       if (a !== this.#active) {
@@ -232,6 +236,7 @@ export class DesktopController {
     if (!a || this.#active !== a) return;
     this.#active = null;
     clearTimeout(a.timer);
+    a.prompt?.abort();
     a.pipe?.close();
     if (a.registered) this.shortcut.unregister(STOP_KEY);
     a.indicator?.close();

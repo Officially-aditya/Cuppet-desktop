@@ -18,7 +18,7 @@ impl Window for Fake {
         Ok(vec![Fake::default(), Fake::default()])
     }
     fn title(&self) -> String {
-        "Identical".into()
+        "Safari · Cuppet demo (40, 40) · com.apple.Safari".into()
     }
     fn read(&self) -> Result<Tree<bool>> {
         let mut t = Tree::new(Bounds {
@@ -241,4 +241,33 @@ fn visual_action_needs_a_matching_frame_even_when_accessibility_is_unchanged() {
     s.target.frame.set(2);
     assert_eq!(s.act(1, None, Action::Click { x: 1, y: 1 }), Err(STALE));
     assert_eq!(s.target.calls.get(), 0);
+}
+
+#[test]
+fn browsers_are_eligible_but_sensitive_apps_are_not() {
+    for app in [
+        "com.apple.Safari",
+        "Google Chrome",
+        "Firefox",
+        "msedge",
+        "Brave Browser",
+    ] {
+        assert!(!blocked(app), "{app}");
+    }
+    for app in [
+        "com.cuppet.desktop",
+        "1Password",
+        "Keychain Access",
+        "System Settings",
+        "SecurityAgent",
+    ] {
+        assert!(blocked(app), "{app}");
+    }
+    let mut e = Engine::<Fake>::default();
+    let result = e.run(Request::List {}).unwrap();
+    assert_eq!(result["windows"].as_array().unwrap().len(), 2);
+    assert!(result["windows"][1]
+        .as_str()
+        .unwrap()
+        .contains("Cuppet demo"));
 }

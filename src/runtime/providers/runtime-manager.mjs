@@ -430,7 +430,6 @@ export class ProviderRuntimeManager {
         signal: options.signal,
         tools: options.tools,
         executeTool: options.executeTool,
-        requestSafariAccess: options.requestSafariAccess,
         onDelta: options.onDelta,
         onActivity: options.onActivity,
       });

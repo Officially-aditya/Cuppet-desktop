@@ -130,3 +130,41 @@ test('closing Codex forcefully retires a process that ignores graceful shutdown'
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('Cuppet disables inherited desktop transports before initializing the Codex server', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cuppet-codex-args-'));
+  const path = join(dir, 'args.mjs');
+  await writeFile(path, `
+    import { createInterface } from 'node:readline';
+    createInterface({ input: process.stdin }).on('line', line => {
+      const { id } = JSON.parse(line);
+      if (id) console.log(JSON.stringify({ id, result: process.argv.slice(2) }));
+    });
+  `);
+  const args = [path, 'app-server'];
+  const client = new CodexAppServerClient({ command: process.execPath, args });
+  try {
+    await client.start();
+    const [subcommand, ...flags] = await client.request('args');
+    assert.equal(subcommand, 'app-server');
+    assert.deepEqual(args, [path, 'app-server']);
+    const config = new Map();
+    for (let i = 0; i < flags.length; i += 2) {
+      assert.equal(flags[i], '-c');
+      const [key, ...value] = flags[i + 1].split('=');
+      config.set(key, value.join('='));
+    }
+    for (const name of ['computer-use', 'unified-computer-use', 'browser']) {
+      assert.equal(config.get('plugins.' + name + '@openai-bundled.enabled'), 'false');
+    }
+    for (const name of ['cua_repl', 'computer-use', 'node_repl']) {
+      assert.match(config.get('mcp_servers.' + name), /enabled\s*=\s*false/);
+    }
+    assert.equal(config.get('notify'), '[]');
+    assert.equal(config.has('plugins'), false);
+    assert.equal(config.has('mcp_servers'), false);
+  } finally {
+    await client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

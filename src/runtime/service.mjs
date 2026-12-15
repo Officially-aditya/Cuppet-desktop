@@ -29,7 +29,6 @@ import { antigravityWorkerConfiguration } from './providers/backends/antigravity
 import { TurnStore } from './turn-store.mjs';
 import { RunStateProjection } from './run-state-projection.mjs';
 import { listSessionEditedFiles } from './session-edited-files.mjs';
-import { localSafariPrompt } from './safari-approval.mjs';
 
 export class RuntimeService {
   #repositoryPrepared = new Set();
@@ -136,7 +135,6 @@ export class RuntimeService {
         if (params.mode !== 'build') {
           const execution = this.#liveExecutions.get(params.sessionId);
           execution?.desktop?.close();
-          if (execution?.usingSafari) execution.controller.abort();
         }
         return this.#cognitive.setMode(params.sessionId, params.mode);
       }
@@ -464,8 +462,10 @@ export class RuntimeService {
       if (project.missing) throw new Error(`Project folder is missing for ${project.name}. Relocate the project before continuing.`);
     }
 
-    const integrations = promptIntegrations(text);
-    const browserStatus = await this.#browserControl?.status();
+    // Desktop access is tied to a single chosen window. A connected Chrome
+    // extension or workspace browser must not take over this turn.
+    const integrations = sharing ? [] : promptIntegrations(text);
+    const browserStatus = sharing ? null : await this.#browserControl?.status();
     if (integrations.includes('browserControl')) {
       if (!this.#browserControl) throw new Error('browserControl is not available in this Cuppet build.');
       if (!browserStatus?.connected) throw new Error('Connect Chrome in Settings > General > Integrations before using browserControl.');
@@ -529,7 +529,6 @@ export class RuntimeService {
     const execution = {
       controller,
       sharing,
-      requestSafariAccess: params[localSafariPrompt],
       sessionId: targetSessionId,
       assistantId: delivery.assistant.id,
       activeAssistantId: delivery.assistant.id,
@@ -640,10 +639,8 @@ export class RuntimeService {
     this.requireSession(sessionId);
     const attachments = normalizeAttachments(params.attachments, { includeText: true });
     const live = this.#liveExecutions.get(sessionId);
-    if (live?.sharing || live?.usingSafari) throw new Error('Stop desktop use before steering.');
+    if (live?.sharing) throw new Error('Stop desktop use before steering.');
     if (live && !live.controller.signal.aborted) {
-      // A remote device can steer a turn. It cannot initiate app access.
-      live.requestSafariAccess = null;
       const item = { text, attachments, queuedAt: Date.now() };
       const nativeSteer = this.#tools.steer?.(sessionId, item);
       if (nativeSteer && await nativeSteer) {
@@ -703,7 +700,7 @@ export class RuntimeService {
         integrations = [...integrations, 'mcp'];
       }
       // Cuppet's built-in browser: the Browser tab of this project's workspace panel, while the desktop app has it.
-      if (projectRoot && this.#appBrowser?.available?.() && !integrations.includes('appBrowser')) {
+      if (!desktop && projectRoot && this.#appBrowser?.available?.() && !integrations.includes('appBrowser')) {
         integrations = [...integrations, 'appBrowser'];
       }
       for (;;) {
@@ -737,23 +734,8 @@ export class RuntimeService {
         this.#emit({ type: 'context.compiled', sessionId, mode: compiled.mode, injected: compiled.injected || routedMessages.length !== compiled.messages.length, trimmed: compiled.trimmed, budgetTokens: compiled.budgetTokens ?? 0, tst: compiled.tst });
         const orchestrationEnabled = this.#cognitive.snapshot().orchestratorEnabled === true || process.env.CUPPET_ORCHESTRATOR === '1';
         const adapter = this.#providerFactory(orchestrationEnabled ? { ...provider, cuppetOrchestrationBridge: true } : provider ?? {});
-        const canAskForSafari = () => providerID === 'codex' && !desktop && !this.#closed && !signal.aborted &&
-          this.#liveExecutions.get(sessionId) === execution && execution?.requestSafariAccess && this.#cognitive.mode(sessionId) === 'build';
-        const requestSafariAccess = async promptSignal => {
-          if (!canAskForSafari() || promptSignal.aborted || execution.usingSafari) return false;
-          execution.usingSafari = true;
-          let approved = false;
-          try {
-            const answer = await execution.requestSafariAccess(sessionId, promptSignal);
-            approved = answer === true && !promptSignal.aborted && Boolean(canAskForSafari());
-            return approved;
-          } finally {
-            execution.usingSafari = approved;
-          }
-        };
         await this.#tools.run({
           adapter,
-          ...(canAskForSafari() ? { requestSafariAccess } : {}),
           messages: (continuation ? [...routedMessages, continuation] : routedMessages).map((msg) => ({
             role: msg.role,
             content: msg.content,

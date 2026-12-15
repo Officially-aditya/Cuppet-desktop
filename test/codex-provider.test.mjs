@@ -487,138 +487,29 @@ function safariRequest(id, changes = {}) {
   } };
 }
 
-test('managed Codex forwards only Safari approvals for this parent turn', async () => {
-  let client;
-  const prompts = [];
-  const runtime = new JournaledToolRuntime({ journal: null });
-  const adapter = new CodexSubscriptionProvider({ providerID: 'codex', codexLaunch: { command: 'fake' }, clientFactory: createClient });
-  const run = decision => runtime.run({
-    adapter, sessionId: 'safari-chat', messages: [{ role: 'user', content: 'Inspect Safari' }],
-    onDelta: () => {}, requestSafariAccess: async signal => { prompts.push(signal); return decision; },
-  });
-  const meta = safariRequest(0).params._meta;
-  const invalid = [
-    { serverName: 'external' }, { threadId: 'child' }, { turnId: 'old' }, { turnId: null },
-    { environmentId: 'remote' }, { environmentId: 'local/remote' }, { environmentId: '' },
-    { environmentId: ['local'] }, { mode: 'url' }, { _meta: null },
-    { _meta: { ...meta, connector_id: 'other' } },
-    { _meta: { ...meta, tool_params: { app: 'com.apple.Safari.evil' } } },
-    { _meta: { ...meta, tool_params: { app: 'computer-audio' } } },
-    { _meta: { ...meta, tool_params: { app: 'com.apple.Safari', extra: 'x' } } },
-    { requestedSchema: { type: 'object', properties: { password: { type: 'string' } } } },
-    { requestedSchema: { type: 'object', properties: {}, required: ['other'] } },
-  ];
-  function createClient() {
-    client = new FakeCodexClient({ toolCall: false });
-    const finish = client.finish.bind(client);
-    client.finish = () => setImmediate(() => {
-      client.emit('request', safariRequest(0));
-      client.emit('request', safariRequest(1));
-      client.emit('request', safariRequest(90, { environmentId: null }));
-      client.emit('request', safariRequest(91, { environmentId: undefined }));
-      invalid.forEach((changes, i) => client.emit('request', safariRequest(i + 2, changes)));
-      client.emit('request', { id: 99, method: 'item/commandExecution/requestApproval', params: {} });
-      setImmediate(finish);
-    });
-    return client;
-  }
-  try {
-    await run(true);
-    assert.deepEqual(client.threadParams.approvalPolicy, { granular: {
-      sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true,
-    } });
-    assert.equal(prompts.length, 1);
-    assert.equal(prompts[0].aborted, true);
-    const reply = id => client.responses.find(r => r.id === id).result;
-    for (const id of [0, 1, 90, 91]) assert.deepEqual(reply(id), { action: 'accept', content: {}, _meta: null });
-    invalid.forEach((_, i) => assert.equal(reply(i + 2).action, 'cancel'));
-    assert.deepEqual(reply(99), { decision: 'decline' });
-    const approvedClient = client;
-    assert.equal(approvedClient.closeCount, 1, 'release Computer Use before returning the result');
-    await run(false);
-    assert.notEqual(client, approvedClient);
-    assert.equal(approvedClient.closeCount, 1);
-    assert.equal(prompts.length, 2);
-    assert.equal(reply(0).action, 'cancel');
-    assert.equal(reply(1).action, 'cancel');
-  } finally { await runtime.close(); }
-});
-
-test('a pending Safari prompt is invalidated on completion, cancellation or server exit', async () => {
-  for (const end of ['complete', 'abort', 'exit']) {
-    const client = new FakeCodexClient({ toolCall: false });
-    const finish = client.finish.bind(client);
-    client.finish = () => {};
-    const pending = deferred();
-    const controller = new AbortController();
-    let prompt;
-    const runtime = new CodexSessionRuntime({ configuration: { codexLaunch: { command: 'fake' }, clientFactory: () => client } });
-    try {
-      const turn = runtime.runTurn({}, {
-        signal: controller.signal, requestSafariAccess: signal => { prompt = signal; return pending.promise; },
-      });
-      await client.startedTurn.promise;
-      await new Promise(setImmediate);
-      client.emit('request', safariRequest(7));
-      await new Promise(setImmediate);
-      assert.equal(prompt?.aborted, false);
-      if (end === 'complete') { finish(); await turn; }
-      else {
-        const stopped = assert.rejects(turn, error => error.name === 'AbortError' || /exit/.test(error.message));
-        if (end === 'abort') controller.abort();
-        else client.emit('exit', { code: 1 });
-        await stopped;
-      }
-      assert.equal(prompt.aborted, true);
-      pending.resolve(true);
-      await new Promise(setImmediate);
-      assert.equal(client.responses.some(r => r.result?.action === 'accept'), false);
-    } finally { await runtime.close(); }
-  }
-});
-
-test('Computer Use without a prompt releases its server on every terminal status', { timeout: 5000 }, async () => {
-  for (const end of ['completed', 'failed', 'interrupted', 'abort']) {
-    const client = new FakeCodexClient({ toolCall: false });
-    const runtime = new CodexSessionRuntime({ configuration: { codexLaunch: { command: 'fake' }, clientFactory: () => client } });
-    const controller = new AbortController();
-    const close = client.close.bind(client);
-    client.close = async () => { await new Promise(setImmediate); await close(); };
-    client.finish = () => {};
-    try {
-      const turn = runtime.runTurn({}, { signal: controller.signal });
-      await client.startedTurn.promise;
-      await new Promise(setImmediate);
-      const params = { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'mcpToolCall', server: 'cua_repl', tool: 'js' } };
-      client.emit('notification', { method: end === 'completed' ? 'item/completed' : 'item/started', params });
-      assert.equal(client.closeCount, 0);
-      if (end === 'abort') controller.abort();
-      else client.emit('notification', { method: 'turn/completed', params: {
-        threadId: 'thread-1', turn: { id: 'turn-1', status: end, error: { message: 'tool failed' } },
-      } });
-      if (end === 'completed') await turn;
-      else await assert.rejects(turn, end === 'failed' ? /tool failed/ : { name: 'AbortError' });
-      assert.equal(client.closeCount, 1, end);
-      assert.deepEqual(runtime.snapshot(), { state: 'idle', active: false });
-    } finally { await runtime.close(); }
-    assert.equal(client.closeCount, 1);
-  }
-});
-
-test('unused Safari access, unrelated tools and stale events keep the regular Codex server warm', async () => {
+test('Codex cannot authorize Safari, including a cached or unsolicited Computer Use request', async () => {
   const client = new FakeCodexClient({ toolCall: false });
-  const runtime = new CodexSessionRuntime({ configuration: { codexLaunch: { command: 'fake' }, clientFactory: () => client } });
+  const runtime = new CodexSessionRuntime({ configuration: {
+    codexLaunch: { command: 'fake' }, clientFactory: () => client,
+  } });
+  let prompts = 0;
   const finish = client.finish.bind(client);
   client.finish = () => setImmediate(() => {
-    const item = { type: 'mcpToolCall', server: 'cua_repl', tool: 'js' };
-    for (const changes of [{ threadId: 'other' }, { turnId: 'old' }, { item: { ...item, server: 'other' } }]) {
-      client.emit('notification', { method: 'item/started', params: { threadId: 'thread-1', turnId: 'turn-1', item, ...changes } });
-    }
-    client.emit('request', safariRequest(1, { turnId: 'old' }));
-    finish();
+    client.emit('request', safariRequest(1));
+    client.emit('request', safariRequest(2, { environmentId: null }));
+    client.emit('request', safariRequest(3, { serverName: 'computer-use' }));
+    client.emit('notification', { method: 'item/started', params: {
+      threadId: 'thread-1', turnId: 'turn-1', item: { type: 'mcpToolCall', server: 'cua_repl', tool: 'js' },
+    } });
+    setImmediate(finish);
   });
   try {
-    for (let i = 0; i < 2; i++) await runtime.runTurn({}, { requestSafariAccess: async () => false });
+    for (let i = 0; i < 2; i++) await runtime.runTurn({}, {
+      requestSafariAccess: () => { prompts++; return true; },
+    });
+    assert.equal(client.threadParams.approvalPolicy, 'never');
+    assert.equal(prompts, 0);
+    assert.deepEqual(client.responses.map(r => r.result.action), Array(6).fill('cancel'));
     assert.equal(client.startCount, 1);
     assert.equal(client.closeCount, 0);
   } finally { await runtime.close(); }

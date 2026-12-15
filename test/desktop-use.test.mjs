@@ -302,3 +302,145 @@ test('the runtime binds desktop tools to one Build turn, excludes replay, and pe
   }
   assert.equal((await readFile(databasePath)).includes(marker), false);
 });
+
+test('a cancelled window approval cannot be revived by a late Share once response', async t => {
+  const dialog = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const f = fixture(t, { confirm: options => { dialog.resolve(options); return answer.promise; } });
+  const sending = f.send();
+  const options = await dialog.promise;
+  assert.equal(options.signal.aborted, false);
+  assert.match(options.detail, /other tabs/);
+  f.controller.stop();
+  assert.equal(options.signal.aborted, true);
+  answer.resolve(true);
+  await assert.rejects(sending, /stopped/);
+  assert.deepEqual(f.requests.map(r => r.op), ['list']);
+  assert.deepEqual(f.lifecycle, ['closed']);
+});
+
+test('Stop during a screenshot disposes the pipe and ignores late pixels', async t => {
+  const capture = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const session = fixture(t);
+  const pipe = session.controller.pipe;
+  session.controller.pipe = onExit => {
+    const child = pipe(onExit);
+    const request = child.request.bind(child);
+    child.request = async value => {
+      if (value.op !== 'observe') return request(value);
+      started.resolve(value);
+      return capture.promise;
+    };
+    return child;
+  };
+  const desktop = await session.send();
+  const result = desktop.execute(call('observe', { screenshot: true }));
+  assert.deepEqual(await started.promise, { op: 'observe', screenshot: true });
+  session.stop();
+  assert.equal((await result).success, false);
+  capture.resolve({ ok: true, result: { nodes: [], image: marker } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(desktop.definitions(), []);
+  assert.deepEqual(session.lifecycle, ['confirm', 'closed', 'unregister', 'indicator closed']);
+  assert.equal(session.events.filter(e => e.type === 'desktop.closed').length, 1);
+  assert.doesNotMatch(JSON.stringify(session.events), new RegExp(marker));
+});
+
+test('browser grants use the local pipe across providers and close before run.finished', { timeout: 15000 }, async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { RuntimeService } = await import('../src/runtime/service.mjs');
+  const dataDir = await mkdtemp(join(tmpdir(), 'cuppet-window-'));
+  const browserTool = name => ({ type: 'function', function: { name, parameters: { type: 'object', properties: {} } } });
+  const windowName = 'Safari · com.apple.Safari · (50, 50) · Cuppet demo';
+  const f = fixture(t, {
+    request: async (method, params) => {
+      if (method === 'desktop.respond') return f.host.respond(params);
+      if (method === 'desktop.stop') return f.host.stop(params.token);
+      if (method === 'desktop.send') return runtime.send(params, { desktop: f.host, grant: params.grant });
+      return runtime.handle(method, params);
+    },
+  });
+  const create = f.controller.pipe;
+  f.controller.pipe = onExit => {
+    const pipe = create(onExit);
+    const request = pipe.request.bind(pipe);
+    pipe.request = async req => {
+      const reply = await request(req);
+      if (req.op === 'list') reply.result.windows = [windowName, windowName];
+      return reply;
+    };
+    return pipe;
+  };
+  let scenario, started, finished;
+  let chromeChecks = 0;
+  const runtime = new RuntimeService({
+    databasePath: join(dataDir, 'db.sqlite3'), dataDir,
+    browserControl: { status: () => { chromeChecks++; return { connected: true }; }, definitions: () => [browserTool('browser_observe')] },
+    appBrowser: { available: () => true, definitions: () => [browserTool('cuppet_browser_snapshot')] },
+    emit(event) {
+      if (event.type === 'run.finished') finished.resolve({ status: event.status, sharing: f.controller.state().sharing });
+    },
+    providerFactory: () => ({
+      async stream(messages, hooks) {
+        if (!hooks.executeTool) return { text: 'Title' };
+        const names = hooks.tools.map(tool => tool.function.name);
+        if (scenario === 'ordinary') {
+          started.resolve({ names });
+        } else {
+          const result = await hooks.executeTool(call('observe', { screenshot: true }));
+          started.resolve({ names, result, sharing: f.controller.state().sharing });
+          if (scenario === 'error') throw new Error('Test provider failure');
+          if (scenario === 'stopped') {
+            await new Promise(resolve => hooks.signal.addEventListener('abort', resolve, { once: true }));
+            throw hooks.signal.reason;
+          }
+        }
+        await hooks.onDelta('ok');
+        return { text: 'ok' };
+      },
+    }),
+  });
+  t.after(async () => {
+    await runtime.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const project = await runtime.handle('project.add-local', { path: dataDir });
+  const { id: sessionId } = await runtime.handle('session.create', { projectId: project.id });
+  await runtime.handle('session.mode.set', { sessionId, mode: 'build' });
+  f.controller.enable(true);
+  for (const [providerID, expected] of [['codex', 'complete'], ['claude-code', 'error'], ['codex', 'stopped'], ['kiro', 'complete']]) {
+    scenario = expected;
+    started = Promise.withResolvers();
+    finished = Promise.withResolvers();
+    const { selection } = await f.controller.list();
+    await f.controller.send({ sessionId, text: 'Inspect Safari', provider: { providerID } },
+      { selection, index: 1, mode: 'observe', screenshots: true });
+    const { names, result, sharing } = await started.promise;
+    assert.equal(sharing, windowName);
+    assert.equal(result.contentItems[1].imageUrl, 'data:image/png;base64,QUJD');
+    assert.ok(names.includes('cuppet_desktop_observe'));
+    assert.ok(!names.some(name => /^(cuppet_browser_|browser_|cuppet_desktop_act)/.test(name)));
+    assert.equal(f.requests.at(-2).index, 1);
+    assert.deepEqual(f.requests.at(-1), { op: 'observe', screenshot: true });
+    if (expected === 'stopped') {
+      await assert.rejects(runtime.handle('session.steer', { sessionId, text: 'Different task' }), /Stop desktop use/);
+      await runtime.handle('session.stop', { sessionId });
+    }
+    assert.deepEqual(await finished.promise, { status: expected, sharing: '' });
+    assert.deepEqual(f.lifecycle.splice(0), ['confirm', 'closed', 'unregister', 'indicator closed']);
+  }
+  assert.equal(chromeChecks, 0);
+  scenario = 'ordinary';
+  started = Promise.withResolvers();
+  finished = Promise.withResolvers();
+  await runtime.handle('session.send', { sessionId, text: 'Inspect Safari', provider });
+  const { names } = await started.promise;
+  assert.ok(names.includes('cuppet_browser_snapshot'));
+  assert.ok(names.includes('browser_observe'));
+  assert.ok(!names.some(name => name.startsWith('cuppet_desktop_')));
+  assert.deepEqual(await finished.promise, { status: 'complete', sharing: '' });
+  assert.equal(f.events.filter(event => event.type === 'desktop.closed').length, 4);
+});

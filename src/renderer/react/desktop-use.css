@@ -73,3 +73,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.desktop-suggestion {
+  max-width: 150px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

@@ -38,6 +38,14 @@ try {
   await client.start();
   const account = await client.request('account/read', {}, 10_000);
   assert.ok(account && typeof account === 'object', 'packaged Codex account/read must return an object');
+  const { config } = await client.request('config/read', {}, 10_000);
+  for (const name of ['computer-use', 'unified-computer-use', 'browser']) {
+    assert.equal(config.plugins?.[name + '@openai-bundled']?.enabled, false, name);
+  }
+  for (const name of ['computer-use', 'cua_repl', 'node_repl']) {
+    assert.equal(config.mcp_servers?.[name]?.enabled, false, name);
+  }
+  assert.deepEqual(config.notify, []);
   console.log(`E2 packaged Codex app-server smoke passed with code-mode host: ${binary}`);
 } finally {
   await client.close();

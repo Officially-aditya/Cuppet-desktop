@@ -183,6 +183,27 @@ impl Handle {
     fn matches(&self, key: &str, other: &Self) -> bool {
         self.attr(key).is_some_and(|a| a.same(other))
     }
+    // WebKit can expose a remote accessibility subtree without AXWindow.
+    // Require a path back to the retained window even for those controls.
+    fn belongs_to(&self, window: &Self) -> bool {
+        let mut current = self.clone();
+        for _ in 0..=32 {
+            if current.same(window) {
+                return true;
+            }
+            if let Some(owner) = current.attr("AXWindow") {
+                return owner.same(window);
+            }
+            if current.label("AXRole") == "AXWindow" {
+                return false;
+            }
+            let Some(parent) = current.attr("AXParent") else {
+                return false;
+            };
+            current = parent;
+        }
+        false
+    }
     fn window_id(&self) -> Result<u32> {
         unsafe {
             // Optional AX-to-WindowServer bridge. Never infer identity from geometry.
@@ -229,6 +250,7 @@ pub struct Target {
     ax: Handle,
     window: Handle,
     title: String,
+    selected_title: String,
     inputs: u32,
 }
 impl Target {
@@ -251,7 +273,7 @@ impl Target {
         Err("Bring the selected window to the front")
     }
     fn walk(t: &mut Tree<Handle>, e: Handle, d: u8) -> Result<()> {
-        if d > 18 || t.entries.len() >= LIMIT {
+        if d > 32 || t.entries.len() >= LIMIT {
             t.truncated = true;
             return Ok(());
         }
@@ -343,9 +365,10 @@ impl Target {
                 return Err(DENIED);
             }
             let hit = Handle::owned(r).ok_or(LOST)?;
-            if !hit.matches("AXWindow", &self.window) && !hit.same(&self.window)
+            if !hit.belongs_to(&self.window)
                 || sensitive(&hit.label("AXSubrole"))
                 || sensitive(&hit.label("AXTitle"))
+                || sensitive(&hit.label("AXDescription"))
             {
                 return Err(DENIED);
             }
@@ -398,12 +421,14 @@ impl Window for Target {
                     continue;
                 }
                 let Ok(b) = w.bounds() else { continue };
-                let title = format!("{name} · {} ({}, {}) · {id}", w.label("AXTitle"), b.x, b.y);
+                let selected_title = w.label("AXTitle");
+                let title = format!("{name} · {id} · ({}, {}) · {selected_title}", b.x, b.y);
                 all.push(Self {
                     app: app.clone(),
                     ax: ax.clone(),
                     window: w,
                     title,
+                    selected_title,
                     inputs: 0,
                 });
             }
@@ -419,6 +444,9 @@ impl Window for Target {
     fn begin(&mut self, mode: Mode) -> Result<()> {
         self.inputs = inputs();
         self.guard(Mode::Observe)?;
+        if self.window.label("AXTitle") != self.selected_title {
+            return Err("Window title changed. Select the window again");
+        }
         if mode == Mode::Foreground {
             self.focus()?
         }
@@ -427,6 +455,7 @@ impl Window for Target {
     fn guard(&self, mode: Mode) -> Result<()> {
         if !unsafe { AXIsProcessTrusted() }
             || self.app.isTerminated()
+            || protected_title(&self.window.label("AXTitle"))
             || !self
                 .ax
                 .children("AXWindows")
@@ -458,7 +487,7 @@ impl Window for Target {
             return Err(LOST);
         }
         if let Some(e) = e {
-            if !e.matches("AXWindow", &self.window) && !e.same(&self.window) {
+            if !e.belongs_to(&self.window) {
                 return Err(LOST);
             }
             return match a {

@@ -498,7 +498,7 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
                 <path d="M10 4v12M4 10h12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
               </svg>
             </button>
-            <DesktopPicker select={setDesktop} disabled={running || Boolean(loading) || activeMode !== 'build'} />
+            <DesktopPicker select={setDesktop} draft={desktop ? '' : value} disabled={running || Boolean(loading) || activeMode !== 'build'} />
             <ModePicker value={activeMode} onChange={(next) => void onModeChange(next)} disabled={running || loading} />
             {!online && (
               <span className="composer-connection-status" role="status" title="Check your connection. Messages may be interrupted while offline.">
