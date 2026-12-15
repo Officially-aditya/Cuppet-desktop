@@ -1,5 +1,4 @@
 import { DesktopController } from './desktop-use-controller.mjs';
-import { showDesktopIndicator } from './desktop-indicator.mjs';
 import { app, globalShortcut, powerMonitor, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell, WebContentsView } from 'electron';
 import { realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
@@ -136,7 +135,6 @@ async function bootstrap() {
       const { response } = await dialog.showMessageBox(mainWindow, options);
       return response === 2 ? 'next' : response === 1;
     },
-    indicator: showDesktopIndicator,
     shortcut: globalShortcut,
     notify: state => mainWindow?.webContents.send('cuppet:desktop:state', state),
   });

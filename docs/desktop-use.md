@@ -7,7 +7,7 @@ Cuppet can share one local window with a tool-calling provider for one Build mes
 1. Turn on **Settings → General → Integrations → Desktop use**. Check that the native helper is installed. On macOS grant Accessibility if needed, then refresh. Screen Recording is optional. Cuppet remembers the switch across restarts and projects. Each window still requires fresh approval.
 2. Open a test app and name it in a new local Build message in any project. For example, “Use Calculator to add 2 and 3 and check the result.” The agent can request an open window during the turn. You can also use the monitor beside the attachment button to choose the window, access mode and optional screenshots yourself before sending.
 3. If Cuppet cannot find a shareable window, open or restore a regular window of the requested app and choose **Check again**. This refreshes the picker for the same message. Review the provider, access mode, window and screenshot request in the separate approval dialog. Use **Next window** to review other matches. Choose **Share once** to approve only the displayed window. Cancel is the default.
-4. Watch the floating indicator. Use **Stop**, **⌘ Shift Esc** on macOS or **Ctrl Alt Shift S** elsewhere to stop sharing. Pause in the composer cancels the whole turn. A desktop stop revokes access while allowing the model to finish its reply. Changes already made by a desktop app remain in place.
+4. Choose **Stop sharing** in Cuppet to end access. From any app, press **⌘ Shift Esc** on macOS or **Ctrl Alt Shift S** elsewhere. Pause in the composer cancels the whole turn. A desktop stop revokes access while allowing the model to finish its reply. Changes already made by a desktop app remain in place.
 
 When Cuppet first uses the window, the chat shows **Computer use · Using Finder**, for example. Observe-only access shows **Viewing Finder**. The row stays visible between calls until sharing ends. It shows only the app name (or “the shared window” if unavailable) and is never saved to chat history. It requires no screenshots.
 
@@ -19,7 +19,7 @@ The picker expires after two minutes. Access ends on completion, cancellation, d
 | Foreground | Also operate accessible controls and send navigation keys while the window has focus. Click, double-click and drag require an approved screenshot of the current state. |
 | Background | Use supported accessibility actions while working elsewhere. Cuppet does not request activation or move the system cursor. An application can still raise a window or change focus in response. |
 
-Switching windows or typing does not end sharing. Choose **Background** to keep working in another app while Cuppet operates accessible controls. In foreground mode, the indicator shows **Waiting for focus** when the window is behind another app. Bring it back to the front or let the agent request focus when you are idle. Observations never raise a window. Use **Stop** to end access.
+Switching windows or typing does not end sharing. Choose **Background** to keep working in another app while Cuppet operates accessible controls. In foreground mode, actions pause when the shared window loses focus. Bring it back to the front or let the agent request focus when you are idle. Observations never raise a window.
 
 If you interact between observation and a foreground action, Cuppet discards the pending action and asks for a fresh view of the controls. The tool reports `status: "paused"` and `actionSent: false`. The agent should follow `nextStep` and reassess the task after you finish. Pointer input requires a new screenshot. In background mode, input in another window can continue. Linux pauses background actions while the shared window is active. If input interrupts an action already in progress, the agent must hand back control whenever the result is uncertain.
 
@@ -43,13 +43,13 @@ Keep the window on a visible desktop for screenshots. Stage Manager can move an 
 
 The permission covers the window, including any tabs, signed-in content and pages that appear in it during the turn. A new window or popup requires another selection. Stop before handling passwords, payments or sensitive confirmations. Some browser controls and web pages expose incomplete accessibility information. Desktop use stops on sensitive controls or loss of the selected window. For a new task, share the window again.
 
-All providers use the same Cuppet desktop tools. Cuppet's Rust helper reads accessibility data and takes individual, window-scoped screenshots on request and when verifying visual actions. It starts no continuous recording. Completion, failure, cancellation and Stop close the helper and the indicator. Cuppet does not terminate any shared ChatGPT service.
+All providers use the same Cuppet desktop tools. Cuppet's Rust helper reads accessibility data and takes individual, window-scoped screenshots on request and when verifying visual actions. It starts no continuous recording. Completion, failure, cancellation and Stop close the helper and clear the sharing state in Cuppet. Cuppet does not terminate any shared ChatGPT service.
 
 The Cuppet-launched Codex app-server disables the bundled Computer Use and browser plugins, their legacy MCP transports (including `node_repl`) and the external turn notification command. These overrides apply only to that process. Your Codex profile and standalone apps are unchanged. Cuppet's separate Chrome integration and workspace browser remain available on ordinary messages. The runtime blocks those tools and delegation once a desktop request starts.
 
 ## Data and authority
 
-Electron main owns the picker process, native approval dialog, shortcut and indicator. Each process retains OS objects across the picker and grant. The renderer never gets an input or capture RPC. A preselected window uses a separate local send path. For ordinary sends, only an immediate local Build message can offer the request tool. Queued messages, rate-limit continuations, remote sends, Plan mode and Cuppet delegates receive no desktop capability. Full Access and stored approvals cannot grant window access.
+Electron main owns the picker process, native approval dialog and global Stop shortcut. Each process retains OS objects across the picker and grant. The renderer never gets an input or capture RPC. A preselected window uses a separate local send path. For ordinary sends, only an immediate local Build message can offer the request tool. Queued messages, rate-limit continuations, remote sends, Plan mode and Cuppet delegates receive no desktop capability. Full Access and stored approvals cannot grant window access.
 
 When enabled, Cuppet advertises `cuppet_desktop_request_access` and the desktop operations together so providers that register tools once can continue in the same turn. Until approval, only the request can run. It takes an app name, an optional mode (default observe) and optional screenshots (default off on supported providers). The app name filters local candidates. The model receives no window list, cannot supply a PID or window index, and cannot switch windows or escalate after approval. Cancelling or stopping ends the request for that message.
 
@@ -69,7 +69,7 @@ npm run renderer:verify
 npm run desktop:smoke
 ```
 
-Staging builds the locked crate and probes the executable in `vendor/desktop-use`. Start and release scripts stage for the host platform. Run the Electron smoke in a graphical session. It uses the real status probe, shortcut and floating indicator with simulated window choices. It never requests permissions or operates other apps.
+Staging builds the locked crate and probes the executable in `vendor/desktop-use`. Start and release scripts stage for the host platform. Run the Electron smoke in a graphical session. It uses the real status probe and shortcut with simulated window choices and checks that sharing opens no additional window. It never requests permissions or operates other apps.
 
 For a macOS picker check, run `npm run desktop:stress:mac -- --picker-only` with Accessibility enabled. It looks up a disposable app by its unique bundle ID before and after launch, then reads one selected window with screenshots off. The fixture toggles its `AXMinimized` attribute to verify picker exclusion and recovery of the original grant independently of Dock animations.
 

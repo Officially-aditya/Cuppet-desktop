@@ -52,7 +52,6 @@ const controller = new DesktopController({
   notify() {},
   confirm: async ({ detail }) => detail.startsWith(selected + '\n'),
   shortcut: { register: () => true, unregister() {} },
-  indicator: async () => ({ activity() {}, close() {} }),
   request: async (method, params) => {
     if (method === 'session.mode.get') return { mode: 'build' };
     if (method === 'desktop.send') token = params.grant.token;
@@ -187,7 +186,6 @@ async function checkAgentRecovery(original) {
   const desktop = new DesktopController({
     root, provider: () => provider, notify() {},
     shortcut: { register: () => true, unregister() {} },
-    indicator: async () => ({ activity() {}, close() {} }),
     confirm: async ({ detail }) => {
       if (++prompts > 2 || !detail.startsWith('FrameCheck · ' + bundleId + ' · ') || !detail.includes(' · ' + title + '\n')) return false;
       if (!detail.startsWith(original + '\n')) return 'next';

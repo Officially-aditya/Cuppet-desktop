@@ -38,12 +38,6 @@ function fixture(t, overrides = {}) {
         lifecycle.push('unregister');
       },
     },
-    indicator: async () => ({
-      close() {
-        lifecycle.push('indicator closed');
-      },
-      activity() {},
-    }),
     pipe: () => ({
       close() {
         lifecycle.push('closed');
@@ -138,10 +132,7 @@ test('computer use reports one local app status from first request until sharing
 });
 
 test('focus loss and user input pause actions without closing the tool session or prompting again', async t => {
-  const activity = [];
-  const f = fixture(t, {
-    indicator: async () => ({ close() {}, activity: label => activity.push(label) }),
-  });
+  const f = fixture(t);
   const factory = f.controller.pipe;
   const replies = [
     { ok: true, result: { snapshotId: 1, focused: false, nodes: [], screenshotError: 'Off display' } },
@@ -166,16 +157,16 @@ test('focus loss and user input pause actions without closing the tool session o
   const view = await session.execute(call('observe', { screenshot: true }));
   assert.equal(JSON.parse(view.output).focused, false);
   assert.equal(view.contentItems.length, 1);
-  assert.equal(activity.at(-1), 'Waiting for focus');
+  assert.equal(f.controller.state().sharing, 'B');
   assert.match((await act(1)).output, /No input sent/);
-  assert.equal(activity.at(-1), 'Action paused');
+  assert.equal(f.controller.state().activity.appName, 'File Manager');
   assert.equal(f.controller.state().sharing, 'B');
   assert.equal((await session.execute(call('wait', { contains: 'ready' }))).success, true);
   assert.match((await act(2)).output, /User input interrupted/);
   assert.equal(f.controller.state().activity.appName, 'File Manager');
   assert.equal((await session.execute(call('observe'))).success, true);
   assert.equal((await act(3)).success, true);
-  assert.equal(activity.at(-1), 'Shared');
+  assert.equal(f.controller.state().sharing, 'B');
   assert.deepEqual(f.lifecycle, ['confirm']);
   assert.deepEqual(f.requests.filter(r => r.op === 'act').map(r => r.snapshotId), [1, 2, 3]);
   assert.equal((await session.execute(call('observe'))).success, false);
@@ -276,8 +267,7 @@ test('Stop during automatic recovery discards the fresh state and never retries 
 });
 
 test('temporary loss of a window during recovery returns no stale controls and wait can see it restored', async t => {
-  const activity = [];
-  const f = fixture(t, { indicator: async () => ({ close() {}, activity: label => activity.push(label) }) });
+  const f = fixture(t);
   const create = f.controller.pipe;
   const missing = { ok: false, fatal: false, pause: 'window', error: 'Window still shared.' };
   const replies = [
@@ -303,13 +293,37 @@ test('temporary loss of a window during recovery returns no stale controls and w
   assert.equal(paused.actionSent, false);
   assert.equal(paused.snapshotId, undefined);
   assert.equal(paused.nodes, undefined);
-  assert.equal(activity.at(-1), 'Waiting for window');
+  assert.equal(f.controller.state().sharing, 'B');
   const fresh = JSON.parse((await desktop.execute(call('wait', { contains: 'restored' }))).output);
   assert.equal(fresh.snapshotId, 2);
   assert.match(fresh.nextStep, /without taking focus/);
   assert.equal((await act(2)).success, false);
   assert.equal(desktop.pendingOrLive, false);
   assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'act', 'observe', 'observe', 'observe', 'act']);
+});
+
+test('sharing offers the in-app Stop button and global shortcut, and either revokes access', async t => {
+  for (const source of ['button', 'shortcut']) {
+    const updates = [];
+    let detail;
+    const f = fixture(t, {
+      confirm: async options => {
+        detail = options.detail;
+        return true;
+      },
+      notify: state => updates.push(state.sharing),
+    });
+    const session = await f.send('background', false);
+    assert.match(detail, /Stop sharing/);
+    assert.ok(detail.includes(STOP_KEY));
+    assert.doesNotMatch(detail, /floating/i);
+    assert.equal(updates.at(-1), 'B');
+    if (source === 'button') f.controller.stop();
+    else f.stop();
+    assert.equal(updates.at(-1), '');
+    assert.equal(session.pendingOrLive, false);
+    assert.deepEqual(f.lifecycle, ['closed', 'unregister']);
+  }
 });
 
 test('consent cancellation, Plan mode, expired picker and unavailable emergency stop fail closed', async (t) => {
@@ -351,7 +365,8 @@ test('observe-only provider cannot inject actions, window identifiers or request
   assert.equal(result.contentItems.length, 1);
   f.stop();
   assert.deepEqual(session.definitions(), []);
-  assert.ok(f.lifecycle.includes('indicator closed'));
+  assert.equal(f.controller.state().sharing, '');
+  assert.ok(f.lifecycle.includes('closed'));
   assert.ok(f.lifecycle.includes('unregister'));
 });
 
@@ -542,7 +557,7 @@ test('Stop during a screenshot disposes the pipe and ignores late pixels', async
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(desktop.definitions(), []);
   assert.equal(session.controller.state().activity, null);
-  assert.deepEqual(session.lifecycle, ['confirm', 'closed', 'unregister', 'indicator closed']);
+  assert.deepEqual(session.lifecycle, ['confirm', 'closed', 'unregister']);
   assert.equal(session.events.filter(e => e.type === 'desktop.closed').length, 1);
   assert.doesNotMatch(JSON.stringify(session.events), new RegExp(marker));
 });
@@ -636,7 +651,7 @@ test('browser grants use the local pipe across providers and close before run.fi
       await runtime.handle('session.stop', { sessionId });
     }
     assert.deepEqual(await finished.promise, { status: expected, sharing: '', activity: null });
-    assert.deepEqual(f.lifecycle.splice(0), ['confirm', 'closed', 'unregister', 'indicator closed']);
+    assert.deepEqual(f.lifecycle.splice(0), ['confirm', 'closed', 'unregister']);
   }
   assert.equal(chromeChecks, 0);
   scenario = 'ordinary';

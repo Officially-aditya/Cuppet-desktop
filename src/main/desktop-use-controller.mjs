@@ -83,9 +83,9 @@ export class DesktopController {
   #active;
   #enabled = false;
   #preferencePath;
-  constructor({ root, request, provider, confirm, shortcut, indicator, notify, pipe, preferencePath }) {
+  constructor({ root, request, provider, confirm, shortcut, notify, pipe, preferencePath }) {
     this.binary = join(root, 'desktop-use', 'cuppet-desktop-use' + (process.platform === 'win32' ? '.exe' : ''));
-    Object.assign(this, { request, provider, confirm, shortcut, indicator, notify, pipe });
+    Object.assign(this, { request, provider, confirm, shortcut, notify, pipe });
     this.pipe ??= (onExit) => new DesktopPipe(this.binary, onExit);
     this.#preferencePath = preferencePath;
     if (preferencePath) {
@@ -280,7 +280,7 @@ export class DesktopController {
           'For a browser, this includes other tabs in the window and any signed-in pages opened here. Use a separate window without private tabs.',
           'Provider logs and replies may include shared content. Stop before handling secrets or sensitive confirmations.',
           '',
-          'Stop with ' + STOP_KEY + ' or the floating Stop button.',
+          'Choose Stop sharing in Cuppet or press ' + STOP_KEY + ' from any app.',
         ].join('\n'),
         buttons: indices.length > 1 ? ['Cancel', 'Share once', 'Next window'] : ['Cancel', 'Share once'],
         defaultId: 0,
@@ -298,15 +298,9 @@ export class DesktopController {
     a.timer = setTimeout(() => this.stop(a), 600000);
     a.live = true;
     a.token ??= randomUUID();
-    a.indicator = await this.indicator(labels[mode] + ' · ' + a.label, () => this.stop(a));
-    if (a !== this.#active) {
-      a.indicator.close();
-      throw stopped();
-    }
     const grant = await a.pipe.request({ op: 'grant', index, mode, screenshots });
     if (!grant.ok || grant.result?.ready !== true || this.#active !== a) throw new Error(grant.error || 'Desktop use stopped.');
     a.appName = grant.result.appName?.trim() || '';
-    a.mode = mode;
     a.observeOnly = mode === 'observe';
     this.notify(this.state());
   }
@@ -332,32 +326,10 @@ export class DesktopController {
         a.activity = { sessionId: a.sessionId, appName: a.appName, observeOnly: a.observeOnly };
         this.notify(this.state());
       }
-      const actions = new Map([
-        ['press', 'Pressing a control'],
-        ['set_value', 'Editing a field'],
-        ['key', 'Navigating'],
-        ['click', 'Clicking'],
-        ['drag', 'Dragging'],
-        ['double_click', 'Double-clicking'],
-        ['scroll', 'Scrolling'],
-        ['focus', 'Focusing'],
-      ]);
-      a.indicator.activity(
-        event.request.op === 'observe'
-          ? event.request.screenshot
-            ? 'Capturing window'
-            : 'Inspecting'
-          : (actions.get(event.request.input?.action) ?? 'Acting'),
-      );
       const reply = await a.pipe.request(event.request);
       if (this.#active !== a) return;
       const accepted = await this.request('desktop.respond', { token: a.token, requestId: event.requestId, reply });
       if (!accepted || reply.fatal) this.stop(a);
-      else if (a === this.#active) {
-        const waitingForFocus = a.mode === 'foreground' && reply.result?.focused === false;
-        const paused = !reply.ok || reply.result?.status === 'paused';
-        a.indicator.activity(reply.pause === 'window' ? 'Waiting for window' : waitingForFocus ? 'Waiting for focus' : paused ? 'Action paused' : 'Shared');
-      }
     } catch {
       this.stop(a);
     }
@@ -372,7 +344,6 @@ export class DesktopController {
     a.prompt?.abort();
     a.pipe?.close();
     if (a.registered) this.shortcut.unregister(STOP_KEY);
-    a.indicator?.close();
     if (a.token && inform) void this.request('desktop.stop', { token: a.token }).catch(() => {});
     this.notify(this.state());
   }

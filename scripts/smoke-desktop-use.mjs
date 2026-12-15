@@ -5,10 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { DesktopController, STOP_KEY } from '../src/main/desktop-use-controller.mjs';
-import { showDesktopIndicator } from '../src/main/desktop-indicator.mjs';
 
 const data = mkdtempSync(join(tmpdir(), 'cuppet-desktop-smoke-'));
 app.setPath('userData', data);
@@ -31,7 +29,6 @@ app.whenReady().then(async () => {
     controller = new DesktopController({
       ...options,
       shortcut: globalShortcut,
-      indicator: showDesktopIndicator,
       confirm: async () => true,
       request: async (method) => {
         methods.push(method);
@@ -41,7 +38,7 @@ app.whenReady().then(async () => {
       pipe: () => ({
         request: async (value) => {
           actions.push(value);
-          return { ok: true, result: { ready: true, windows: ['Sample', 'Sample <img src=x>'] } };
+          return { ok: true, result: { ready: true, windows: ['Sample', 'Second sample'] } };
         },
         close: () => actions.push({ op: 'close' }),
       }),
@@ -53,16 +50,10 @@ app.whenReady().then(async () => {
       { selection, index: 1, mode: 'observe', screenshots: false },
     );
     assert.ok(globalShortcut.isRegistered(STOP_KEY));
-    const [indicator] = BrowserWindow.getAllWindows();
-    assert.ok(indicator.isVisible() && indicator.isAlwaysOnTop());
-    if (process.platform === 'darwin') {
-      assert.ok(indicator.isVisibleOnAllWorkspaces(), 'Stop must follow the user across Spaces');
-      assert.ok(app.dock.isVisible(), 'Desktop Use hid the app from the Dock while sharing');
-    }
-    assert.equal(await indicator.webContents.executeJavaScript("document.querySelectorAll('img').length"), 0);
-    assert.match(await indicator.webContents.executeJavaScript('document.body.innerText'), /Sample <img src=x>/);
-    await indicator.webContents.executeJavaScript("document.querySelector('a').click()").catch(() => {});
-    for (let i = 0; i < 60 && controller.state().sharing; i++) await sleep(25);
+    assert.equal(controller.state().sharing, 'Second sample');
+    assert.equal(BrowserWindow.getAllWindows().length, 0, 'Sharing opened a separate window');
+    if (process.platform === 'darwin') assert.ok(app.dock.isVisible(), 'Desktop Use hid the app from the Dock while sharing');
+    controller.stop();
     assert.equal(controller.state().sharing, '');
     assert.equal(globalShortcut.isRegistered(STOP_KEY), false);
     if (process.platform === 'darwin') assert.ok(app.dock.isVisible(), 'Stop left the app hidden from the Dock');
@@ -72,7 +63,7 @@ app.whenReady().then(async () => {
     );
     assert.equal(actions[1].index, 1);
     assert.deepEqual(methods, ['session.mode.get', 'session.mode.get', 'desktop.send', 'desktop.stop']);
-    console.log('Verified helper status, floating indicator, shortcut lifecycle and Stop.');
+    console.log('Verified helper status, sharing without extra windows, shortcut lifecycle and Stop.');
   } catch (error) {
     console.error(error);
     process.exitCode = 1;
