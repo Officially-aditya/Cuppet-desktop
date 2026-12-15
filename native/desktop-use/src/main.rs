@@ -86,7 +86,10 @@ enum Request {
     Permission {
         screen: bool,
     },
-    List {},
+    List {
+        #[serde(rename = "bundleId")]
+        bundle_id: Option<String>,
+    },
     Grant {
         index: usize,
         mode: Mode,
@@ -227,6 +230,9 @@ impl<E> Tree<E> {
 trait Window: Sized {
     type Element;
     fn list() -> Result<Vec<Self>>;
+    fn list_for_bundle(_id: &str) -> Result<Vec<Self>> {
+        Err(DENIED)
+    }
     fn title(&self) -> String;
     // The picker title can include private document names and tab titles.
     fn app_name(&self) -> String;
@@ -386,12 +392,16 @@ impl<W: Window> Engine<W> {
         match req {
             Request::Status {} => Ok(platform::status(false, false)),
             Request::Permission { screen } => Ok(platform::status(true, screen)),
-            Request::List {} => {
-                self.choices = W::list()?
-                    .into_iter()
-                    .filter(|w| !protected_title(&w.title()))
-                    .take(128)
-                    .collect();
+            Request::List { bundle_id } => {
+                self.choices.clear();
+                self.choices = match bundle_id {
+                    Some(id) => W::list_for_bundle(&id)?,
+                    None => W::list()?,
+                }
+                .into_iter()
+                .filter(|w| !protected_title(&w.title()))
+                .take(128)
+                .collect();
                 Ok(json!({
                     "windows": self.choices.iter().map(|w| clean(&w.title())).collect::<Vec<_>>(),
                     "appNames": self.choices.iter().map(|w| clean(&w.app_name())).collect::<Vec<_>>(),

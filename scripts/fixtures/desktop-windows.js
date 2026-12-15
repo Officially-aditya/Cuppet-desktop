@@ -8,9 +8,25 @@ function run() {
   const title = ObjC.unwrap(env.objectForKey('FIXTURE_TITLE'));
   const has = (name) => $.NSFileManager.defaultManager.fileExistsAtPath(dir + '/' + name);
   const signal = (name) => $.NSData.data.writeToFileAtomically(dir + '/' + name, true);
+  // Expose the minimized Accessibility state without relying on the Dock
+  // accepting a minimize request from a sandboxed, temporary applet.
+  let Window = $.NSWindow;
+  if (ObjC.unwrap(env.objectForKey('FIXTURE_PICKER_ONLY')) === '1') {
+    ObjC.registerSubclass({
+      name: 'PickerTestWindow',
+      superclass: 'NSWindow',
+      methods: {
+        isAccessibilityMinimized: {
+          types: ['bool', []],
+          implementation: function () { return has('minimize') && !has('restore'); },
+        },
+      },
+    });
+    Window = $.PickerTestWindow;
+  }
   function makeWindow(x, color) {
     const frame = $.NSMakeRect(x, 80, 320, 200);
-    const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(frame, 15, 2, false);
+    const win = Window.alloc.initWithContentRectStyleMaskBackingDefer(frame, 15, 2, false);
     win.releasedWhenClosed = false;
     win.title = title;
     win.backgroundColor = color;

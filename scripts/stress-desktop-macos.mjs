@@ -11,10 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { DesktopController } from '../src/main/desktop-use-controller.mjs';
+import { DesktopController, DesktopPipe } from '../src/main/desktop-use-controller.mjs';
 
 assert.equal(process.platform, 'darwin', 'Requires a graphical macOS session');
-const root = process.argv[2] || fileURLToPath(new URL('../vendor/', import.meta.url));
+const pickerOnly = process.argv.includes('--picker-only');
+const root = process.argv.slice(2).find(arg => arg !== '--picker-only') || fileURLToPath(new URL('../vendor/', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'desktop-stress-'));
 const title = 'Fixture ' + randomUUID();
 const bundleId = 'test.framecheck.' + randomUUID();
@@ -133,24 +134,56 @@ async function finished() {
   assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
 }
 
+// Exercise the same bundle-scoped native query as Safari, but only for
+// this run's randomly named fixture. Never query another app as a fallback.
+async function checkPicker(visible) {
+  const pipe = new DesktopPipe(controller.binary, () => {});
+  try {
+    const list = await pipe.request({ op: 'list', bundleId });
+    assert.ok(list.ok, list.error);
+    const { windows, appNames } = list.result;
+    assert.deepEqual(appNames, visible ? ['FrameCheck', 'FrameCheck'] : []);
+    assert.equal(windows.length, appNames.length);
+    if (!visible) return;
+    assert.ok(windows.every(w => w.startsWith('FrameCheck · ' + bundleId + ' · ') && w.endsWith(' · ' + title)));
+    const grant = await pipe.request({ op: 'grant', index: 1, mode: 'observe', screenshots: false });
+    assert.ok(grant.ok, grant.error);
+    const snapshot = await pipe.request({ op: 'observe', screenshot: false });
+    assert.ok(snapshot.ok, snapshot.error);
+    assert.ok(snapshot.result.nodes.some(node => node.label === title));
+    assert.equal(snapshot.result.image, undefined);
+  } finally {
+    pipe.close();
+  }
+}
+
 async function stress() {
   const status = await controller.status();
-  assert.ok(
-    status.ready && status.accessibility && status.screen,
-    'Stage the helper and grant Accessibility and Screen Recording to the launching app first',
-  );
+  assert.ok(status.ready && status.accessibility, 'Stage the helper and grant Accessibility to the launching app first');
+  if (!pickerOnly) assert.ok(status.screen, 'Screen Recording permission required for the capture stress test');
   controller.enable(true);
+  await checkPicker(false);
   const source = fileURLToPath(new URL('./fixtures/desktop-windows.js', import.meta.url));
   execFileSync('/usr/bin/osacompile', ['-l', 'JavaScript', '-o', bundle, source]);
   // The picker excludes applications without a bundle identifier.
   execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', bundleId, join(bundle, 'Contents/Info.plist')]);
   execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', bundle]);
   fixture = spawn(join(bundle, 'Contents/MacOS/applet'), [], {
-    env: { ...process.env, FIXTURE_DIR: dir, FIXTURE_TITLE: title },
+    env: { ...process.env, FIXTURE_DIR: dir, FIXTURE_TITLE: title, FIXTURE_PICKER_ONLY: pickerOnly ? '1' : '0' },
     stdio: 'inherit',
   });
   await once(fixture, 'spawn');
   await waitForFixture('ready');
+  await checkPicker(true);
+  console.log('Verified scoped lookup before launch, two matching windows and one read-only observation.');
+  if (pickerOnly) {
+    signal('minimize');
+    await checkPicker(false);
+    signal('restore');
+    await checkPicker(true);
+    console.log('Verified exclusion and rediscovery as the fixture toggled AXMinimized.');
+    return;
+  }
   for (let i = 0; i < 10; i++) {
     await start();
     for (let id = 1; id <= 5; id++) await capture(id);

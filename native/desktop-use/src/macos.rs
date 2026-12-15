@@ -3,7 +3,7 @@ use block2::RcBlock;
 use objc2::{rc::Retained, AnyThread};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use objc2_core_graphics::{CGDataProvider, CGImage, CGRectIntersectsRect};
-use objc2_foundation::{NSError, NSRect};
+use objc2_foundation::{NSError, NSRect, NSString};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
 };
@@ -26,6 +26,7 @@ extern "C" {
     fn AXIsProcessTrustedWithOptions(dict: Ref) -> bool;
     static kAXTrustedCheckOptionPrompt: Ref;
     fn AXUIElementCreateApplication(pid: i32) -> Ref;
+    fn AXUIElementGetPid(element: Ref, pid: *mut i32) -> i32;
     fn AXUIElementCreateSystemWide() -> Ref;
     fn AXUIElementCopyElementAtPosition(element: Ref, x: f32, y: f32, out: *mut Ref) -> i32;
     fn AXUIElementCopyAttributeValue(element: Ref, key: Ref, out: *mut Ref) -> i32;
@@ -146,6 +147,27 @@ impl Handle {
             .map(|v| v.array(unsafe { AXUIElementGetTypeID() }))
             .unwrap_or_default()
     }
+    fn windows(&self, pid: i32) -> Vec<Self> {
+        let mut windows = self.children("AXWindows");
+        // During startup an app can expose a main or focused window before
+        // its window array is ready. Only accept that app's own AX windows.
+        if windows.is_empty() {
+            for key in ["AXMainWindow", "AXFocusedWindow"] {
+                let Some(w) = self.attr(key) else { continue };
+                let mut owner = 0;
+                if unsafe {
+                    CFGetTypeID(w.0) == AXUIElementGetTypeID()
+                        && AXUIElementGetPid(w.0, &mut owner) == 0
+                } && owner == pid
+                    && w.label("AXRole") == "AXWindow"
+                    && !windows.iter().any(|other| other.same(&w))
+                {
+                    windows.push(w);
+                }
+            }
+        }
+        windows
+    }
     fn point(&self, key: &str, kind: i32) -> Result<Point> {
         unsafe {
             let v = self.attr(key).ok_or(LOST)?;
@@ -247,6 +269,7 @@ fn inputs() -> u32 {
 }
 pub struct Target {
     app: Retained<NSRunningApplication>,
+    app_name: String,
     ax: Handle,
     window: Handle,
     title: String,
@@ -405,23 +428,34 @@ fn capture_needs_a_display_but_accepts_negative_and_partial_bounds() {
     assert!(check_capture_frame(rect(1470., 50., 200., 200.), displays).is_err());
 }
 
-impl Window for Target {
-    type Element = Handle;
-    fn list() -> Result<Vec<Self>> {
+impl Target {
+    fn list_windows(bundle: Option<&str>) -> Result<Vec<Self>> {
         if !unsafe { AXIsProcessTrusted() } {
             return Err("Enable Accessibility first");
         }
         let mut all = vec![];
-        for app in NSWorkspace::sharedWorkspace().runningApplications().iter() {
+        let apps = match bundle {
+            Some(id) => NSRunningApplication::runningApplicationsWithBundleIdentifier(
+                &NSString::from_str(id),
+            ),
+            None => NSWorkspace::sharedWorkspace().runningApplications(),
+        };
+        for app in apps.iter() {
             let pid = app.processIdentifier();
             let id = app
                 .bundleIdentifier()
                 .map(|v| v.to_string())
                 .unwrap_or_default();
-            let name = app
+            if bundle.is_some_and(|expected| id != expected) {
+                continue;
+            }
+            let mut name = app
                 .localizedName()
                 .map(|s| s.to_string())
                 .unwrap_or_default();
+            if id == "com.apple.Safari" {
+                name = "Safari".into();
+            }
             if pid <= 0
                 || name.is_empty()
                 || id.is_empty()
@@ -435,9 +469,16 @@ impl Window for Target {
                 continue;
             };
             unsafe {
-                AXUIElementSetMessagingTimeout(ax.0, 0.25);
+                AXUIElementSetMessagingTimeout(ax.0, if bundle.is_some() { 1.0 } else { 0.25 });
             }
-            for w in ax.children("AXWindows") {
+            // Avoid two extra AX round trips to every windowless background
+            // process when populating the manual, all-apps picker.
+            let windows = if bundle.is_some() {
+                ax.windows(pid)
+            } else {
+                ax.children("AXWindows")
+            };
+            for w in windows {
                 if w.label("AXSubrole") != "AXStandardWindow"
                     || w.attr("AXMinimized")
                         .is_some_and(|m| unsafe { m.0 == kCFBooleanTrue })
@@ -449,6 +490,7 @@ impl Window for Target {
                 let title = format!("{name} · {id} · ({}, {}) · {selected_title}", b.x, b.y);
                 all.push(Self {
                     app: app.clone(),
+                    app_name: name.clone(),
                     ax: ax.clone(),
                     window: w,
                     title,
@@ -459,14 +501,20 @@ impl Window for Target {
         }
         Ok(all)
     }
+}
+impl Window for Target {
+    type Element = Handle;
+    fn list() -> Result<Vec<Self>> {
+        Self::list_windows(None)
+    }
+    fn list_for_bundle(id: &str) -> Result<Vec<Self>> {
+        Self::list_windows(Some(id))
+    }
     fn title(&self) -> String {
         self.title.clone()
     }
     fn app_name(&self) -> String {
-        self.app
-            .localizedName()
-            .map(|s| s.to_string())
-            .unwrap_or_default()
+        self.app_name.clone()
     }
     fn same(a: &Handle, b: &Handle) -> bool {
         a.same(b)
@@ -488,7 +536,7 @@ impl Window for Target {
             || protected_title(&self.window.label("AXTitle"))
             || !self
                 .ax
-                .children("AXWindows")
+                .windows(self.app.processIdentifier())
                 .iter()
                 .any(|w| self.window.same(w))
             || self

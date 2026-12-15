@@ -20,7 +20,7 @@ function discoveryTools(images) {
   return [
     tool(
       'request_access',
-      'Start here when the user wants to use a local app or browser such as Safari. Ask Cuppet to share one already-open window for this message. The user must approve locally. Request the least access needed. After approval call cuppet_desktop_observe. Never retry a denial or bypass Stop.',
+      'Start here when the user wants to use a local app or browser such as Safari. Ask Cuppet to share one window for this message. If none is available, Cuppet lets the user open or restore one and check again. The user must approve locally. Request the least access needed. After approval call cuppet_desktop_observe. Never retry a denial or bypass Stop.',
       {
         app: { type: 'string', minLength: 1, maxLength: 80, description: 'Application name only, e.g. Safari or Finder. No titles, URLs or instructions.' },
         mode: { type: 'string', enum: ['observe', 'foreground', 'background'], description: 'Defaults to observe. Use foreground for control or background for accessibility actions only.' },

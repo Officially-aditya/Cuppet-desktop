@@ -571,10 +571,137 @@ test('local selection uses app identity, supports cycling and shares no window i
   assert.equal(f.controller.state().activity, null);
 });
 
+test('a missing Safari window can be restored and approved within the original message', async t => {
+  const prompts = [];
+  const f = fixture(t, { confirm: async options => {
+    prompts.push(options);
+    return prompts.length <= 2;
+  } });
+  // A fresh helper is needed after opening an app. The old window list is stale.
+  const create = f.controller.pipe;
+  let scans = 0;
+  f.controller.pipe = onExit => {
+    const pipe = create(onExit);
+    const scan = ++scans;
+    const request = pipe.request.bind(pipe);
+    pipe.request = async req => {
+      const reply = await request(req);
+      if (req.op === 'list') reply.result = scan === 1
+        ? { windows: ['Safari · spoof'], appNames: ['Other'] }
+        : { windows: ['Safari · spoof', 'private title'], appNames: ['Other', 'Safari'] };
+      return reply;
+    };
+    return pipe;
+  };
+  f.controller.enable(true);
+  const desktop = offer(f);
+  const result = await desktop.execute(call('request_access', { app: 'Safari', mode: 'foreground', screenshots: true }));
+  assert.equal(result.success, true, result.output);
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[0].defaultId, 0);
+  assert.equal(prompts[0].cancelId, 0);
+  assert.ok(prompts[0].buttons.includes('Check again'));
+  assert.match(prompts[0].detail, /Safari/);
+  assert.doesNotMatch(prompts[0].detail, /private title|spoof/);
+  assert.deepEqual(prompts[1].buttons, ['Cancel', 'Share once']);
+  assert.match(prompts[1].detail, /private title/);
+  assert.match(prompts[1].detail, /screenshots/);
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'list', 'grant']);
+  if (process.platform === 'darwin') {
+    for (const scan of f.requests.slice(0, 2)) assert.deepEqual(scan, { op: 'list', bundleId: 'com.apple.Safari' });
+  }
+  assert.deepEqual(f.requests.at(-1), { op: 'grant', index: 1, mode: 'foreground', screenshots: true });
+  assert.doesNotMatch(JSON.stringify([result, f.events]), /private title|spoof/);
+  assert.equal((await desktop.execute(call('observe'))).success, true);
+  desktop.close();
+  assert.equal(f.lifecycle.filter(e => e === 'closed').length, 2);
+});
+
+test('a refreshed window still needs its own consent and a missing app identity fails closed', async t => {
+  for (const invalid of [false, true]) {
+    const prompts = [];
+    const f = fixture(t, { confirm: async options => {
+      prompts.push(options);
+      return prompts.length === 1;
+    } });
+    const create = f.controller.pipe;
+    f.controller.pipe = onExit => {
+      const pipe = create(onExit);
+      const request = pipe.request.bind(pipe);
+      pipe.request = async req => {
+        const reply = await request(req);
+        if (req.op === 'list' && (invalid || prompts.length)) {
+          reply.result = { windows: ['Safari · private title'], appNames: invalid ? [] : ['Safari'] };
+        }
+        return reply;
+      };
+      return pipe;
+    };
+    f.controller.enable(true);
+    const desktop = offer(f);
+    const result = await desktop.execute(call('request_access', { app: 'com.apple.Safari' }));
+    assert.equal(result.success, false);
+    assert.doesNotMatch(result.output, /private title/);
+    assert.deepEqual(prompts.map(p => p.buttons[1]), invalid ? [] : ['Check again', 'Share once']);
+    assert.deepEqual(f.requests.map(r => r.op), invalid ? ['list'] : ['list', 'list']);
+    assert.deepEqual(desktop.definitions(), []);
+  }
+});
+
+test('stopping a pending window refresh cannot grant or start another picker', async t => {
+  const answer = Promise.withResolvers();
+  const opened = Promise.withResolvers();
+  const f = fixture(t, { confirm: options => { opened.resolve(options); return answer.promise; } });
+  f.controller.enable(true);
+  const desktop = offer(f);
+  const pending = desktop.execute(call('request_access', { app: 'Safari' }));
+  const options = await opened.promise;
+  f.controller.stopSession('s1');
+  assert.equal(options.signal.aborted, true);
+  answer.resolve(true);
+  assert.equal((await pending).success, false);
+  assert.deepEqual(f.requests.map(r => r.op), ['list']);
+  assert.deepEqual(desktop.definitions(), []);
+});
+
+test('checking again keeps the original picker deadline and a stale helper exit cannot cancel the new scan', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answer = Promise.withResolvers();
+  const opened = Promise.withResolvers();
+  const exits = [];
+  let prompts = 0;
+  const f = fixture(t, { confirm: options => {
+    if (++prompts === 1) {
+      t.mock.timers.tick(110_000);
+      return true;
+    }
+    opened.resolve(options);
+    return answer.promise;
+  } });
+  const create = f.controller.pipe;
+  f.controller.pipe = onExit => {
+    exits.push(onExit);
+    return create(onExit);
+  };
+  f.controller.enable(true);
+  const desktop = offer(f);
+  const pending = desktop.execute(call('request_access', { app: 'Safari' }));
+  const options = await opened.promise;
+  exits[0]();
+  t.mock.timers.tick(9_999);
+  assert.equal(options.signal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(options.signal.aborted, true);
+  answer.resolve(true);
+  assert.equal((await pending).success, false);
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'list']);
+  assert.deepEqual(desktop.definitions(), []);
+});
+
 test('a rejected, unavailable or missing target cannot be retried, observed or controlled', async t => {
   for (const reason of ['disabled', 'cancel', 'missing', 'plan', 'shortcut']) {
     const f = fixture(t, {
-      ...(reason === 'cancel' && { confirm: async () => false }),
+      ...(['cancel', 'missing'].includes(reason) && { confirm: async () => false }),
       ...(reason === 'plan' && { request: async (method, params) =>
         method === 'session.mode.get' ? { mode: 'plan' } : f.host.respond(params) }),
       ...(reason === 'shortcut' && { shortcut: { register: () => false } }),

@@ -18,6 +18,13 @@ impl Window for Fake {
     fn list() -> Result<Vec<Self>> {
         Ok(vec![Fake::default(), Fake::default()])
     }
+    fn list_for_bundle(id: &str) -> Result<Vec<Self>> {
+        match id {
+            "com.apple.Safari" => Ok(vec![Fake::default()]),
+            "test.no-window" => Ok(vec![]),
+            _ => Err(DENIED),
+        }
+    }
     fn title(&self) -> String {
         "Safari · Cuppet demo (40, 40) · com.apple.Safari".into()
     }
@@ -88,7 +95,7 @@ fn losing_access_during_capture_discards_the_frame_and_previous_references() {
 fn session(mode: Mode, screenshots: bool) -> Session<Fake> {
     let mut e = Engine::<Fake>::default();
     assert!(e.run(Request::Observe { screenshot: false }).is_err());
-    e.run(Request::List {}).unwrap();
+    e.run(Request::List { bundle_id: None }).unwrap();
     assert!(e
         .run(Request::Grant {
             index: 2,
@@ -105,7 +112,7 @@ fn session(mode: Mode, screenshots: bool) -> Session<Fake> {
         })
         .unwrap();
     assert_eq!(grant, json!({"ready":true, "appName":"Safari"}));
-    assert!(e.run(Request::List {}).is_err());
+    assert!(e.run(Request::List { bundle_id: None }).is_err());
     assert!(e
         .run(Request::Grant {
             index: 0,
@@ -233,7 +240,7 @@ fn window_pixels() {
 #[test]
 fn identical_windows_stay_isolated_during_action_and_focus_loss() {
     let mut e = Engine::<Fake>::default();
-    e.run(Request::List {}).unwrap();
+    e.run(Request::List { bundle_id: None }).unwrap();
     let first = e.choices[0].calls.clone();
     let second = e.choices[1].calls.clone();
     e.run(Request::Grant {
@@ -265,6 +272,32 @@ fn visual_action_needs_a_matching_frame_even_when_accessibility_is_unchanged() {
 }
 
 #[test]
+fn scoped_picker_never_reuses_stale_choices_or_falls_back_to_unfiltered_windows() {
+    let mut e = Engine::<Fake>::default();
+    let request = |id: &str| serde_json::from_value(json!({"op":"list","bundleId":id})).unwrap();
+    let unfiltered = serde_json::from_str(r#"{"op":"list"}"#).unwrap();
+    assert_eq!(
+        e.run(unfiltered).unwrap()["windows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let result = e.run(request("com.apple.Safari")).unwrap();
+    assert_eq!(result["appNames"], json!(["Safari"]));
+    assert_eq!(e.choices.len(), 1);
+    assert_eq!(
+        e.run(request("test.no-window")).unwrap()["windows"],
+        json!([])
+    );
+    assert!(e.choices.is_empty());
+    e.run(request("com.apple.Safari")).unwrap();
+    assert_eq!(e.run(request("unknown")), Err(DENIED));
+    assert!(e.choices.is_empty());
+    assert!(serde_json::from_str::<Request>(r#"{"op":"list","pid":1}"#).is_err());
+}
+
+#[test]
 fn browsers_are_eligible_but_sensitive_apps_are_not() {
     for app in [
         "com.apple.Safari",
@@ -285,7 +318,7 @@ fn browsers_are_eligible_but_sensitive_apps_are_not() {
         assert!(blocked(app), "{app}");
     }
     let mut e = Engine::<Fake>::default();
-    let result = e.run(Request::List {}).unwrap();
+    let result = e.run(Request::List { bundle_id: None }).unwrap();
     assert_eq!(result["windows"].as_array().unwrap().len(), 2);
     assert_eq!(result["appNames"], json!(["Safari", "Safari"]));
     assert!(result["windows"][1]

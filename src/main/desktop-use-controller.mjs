@@ -10,6 +10,7 @@ const labels = { observe: 'Observe', foreground: 'Foreground control', backgroun
 const providerId = (provider) => provider.providerID || provider.primary?.providerID;
 const aliases = new Map([
   ['google chrome', 'chrome'], ['brave browser', 'brave'], ['microsoft edge', 'edge'], ['msedge', 'edge'],
+  ['com.apple.safari', 'safari'], ['apple safari', 'safari'],
   ['visual studio code', 'code'], ['vs code', 'code'], ['file explorer', 'explorer'],
 ]);
 function appKey(name) {
@@ -135,16 +136,49 @@ export class DesktopController {
   async #list(a) {
     this.#active = a;
     try {
-      a.pipe = this.pipe(() => this.stop(a));
       a.timer = setTimeout(() => this.stop(a), 120000);
-      const reply = await a.pipe.request({ op: 'list' });
-      if (a !== this.#active || !reply.ok) throw new Error(reply.error || 'Window selection expired.');
-      a.windows = reply.result.windows;
-      a.apps = reply.result.appNames;
+      await this.#scan(a);
     } catch (error) {
       this.stop(a, false);
       throw error;
     }
+  }
+  async #scan(a) {
+    if (this.#active !== a) throw stopped();
+    const pipe = this.pipe(() => {
+      if (a.pipe === pipe) this.stop(a);
+    });
+    a.pipe = pipe;
+    const reply = await pipe.request(a.bundleId ? { op: 'list', bundleId: a.bundleId } : { op: 'list' });
+    if (a !== this.#active || !reply.ok) throw new Error(reply.error || 'Window selection expired.');
+    a.windows = reply.result.windows;
+    a.apps = reply.result.appNames;
+  }
+  async #offerRefresh(a, app) {
+    // Release all picker handles while the user opens or restores the window.
+    // A fresh process also refreshes NSWorkspace's list of running apps.
+    a.pipe.close();
+    a.pipe = null;
+    const { mode } = await this.request('session.mode.get', { sessionId: a.sessionId });
+    if (mode !== 'build' || this.#active !== a) return false;
+    const refresh = await this.confirm({
+      type: 'info',
+      signal: a.prompt.signal,
+      title: 'Find a window for Cuppet',
+      message: 'No shareable window found',
+      detail: [
+        ...(a.origin ? ['Requested by ' + a.origin, ''] : []),
+        'Cuppet couldn’t find a window for “' + app + '”.',
+        'Open or restore a regular window in this app and bring it into view. Then choose Check again.',
+        '',
+        'You’ll review the window before sharing anything.',
+      ].join('\n'),
+      buttons: ['Cancel', 'Check again'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return refresh === true && this.#active === a;
   }
   async send(params, choice) {
     const a = this.#active;
@@ -181,21 +215,32 @@ export class DesktopController {
       return;
     }
     const origin = String(request.origin ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 120);
-    const a = { token, sessionId, providerID, origin };
+    const key = appKey(app);
+    // Only Cuppet chooses a bundle identifier. Never accept a model-supplied
+    // process identifier, window title or bundle selector as a native filter.
+    const bundleId = process.platform === 'darwin' && key === 'safari' ? 'com.apple.Safari' : undefined;
+    const a = { token, sessionId, providerID, origin, bundleId };
     let error = 'Cannot list windows. Check Desktop use permissions in Cuppet.';
     try {
       await this.#list(a);
-      if (this.#active !== a) return;
-      const key = appKey(app);
       const matches = [];
-      for (const index of a.windows.keys()) {
+      a.prompt = new AbortController();
+      for (;;) {
+        if (this.#active !== a) return;
         // Use the helper's application identity. Window titles can be set by web pages.
-        const name = a.apps?.[index];
-        if (name && appKey(name) === key) matches.push(index);
-      }
-      if (!matches.length) {
-        error = 'No matching window available. Ask the user to open the app and share its window from the monitor in a new Build message.';
-        throw stopped();
+        if (!Array.isArray(a.apps) || a.apps.length !== a.windows.length) {
+          error = 'Desktop helper could not identify applications. Check the Cuppet installation.';
+          throw stopped();
+        }
+        for (const index of a.windows.keys()) {
+          const name = a.apps[index];
+          if (name && appKey(name) === key) matches.push(index);
+        }
+        if (matches.length) break;
+        error = 'Window sharing was cancelled. Do not retry.';
+        if (!await this.#offerRefresh(a, app)) throw stopped();
+        error = 'Cannot list windows. Check Desktop use permissions in Cuppet.';
+        await this.#scan(a);
       }
       error = 'Window sharing was declined or could not start. Do not retry.';
       await this.#approve(a, matches, mode, screenshots);
@@ -208,7 +253,7 @@ export class DesktopController {
   }
   async #approve(a, indices, mode, screenshots) {
     a.confirming = true;
-    a.prompt = new AbortController();
+    a.prompt ??= new AbortController();
     const { providerID } = a;
     if (!providerID || (screenshots && !supportsDesktopImages(providerID)))
       throw new Error('This provider does not support desktop images.');

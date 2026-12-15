@@ -6,7 +6,7 @@ Cuppet can share one local window with a tool-calling provider for one Build mes
 
 1. Turn on **Settings → General → Integrations → Desktop use**. Check that the native helper is installed. On macOS grant Accessibility if needed, then refresh. Screen Recording is optional. Cuppet remembers the switch across restarts and projects. Each window still requires fresh approval.
 2. Open a test app and name it in a new local Build message in any project. For example, “Use Calculator to add 2 and 3 and check the result.” The agent can request an open window during the turn. You can also use the monitor beside the attachment button to choose the window, access mode and optional screenshots yourself before sending.
-3. Review the provider, access mode, window and screenshot request in the local dialog. Use **Next window** to review other matches. Choose **Share once** to approve only the displayed window. Cancel is the default. If Cuppet cannot match the application name, use the monitor to select it manually in a new message.
+3. If Cuppet cannot find a shareable window, open or restore a regular window of the requested app and choose **Check again**. This refreshes the picker for the same message. Review the provider, access mode, window and screenshot request in the separate approval dialog. Use **Next window** to review other matches. Choose **Share once** to approve only the displayed window. Cancel is the default.
 4. Watch the floating indicator. Use **Stop**, **⌘ Shift Esc** on macOS or **Ctrl Alt Shift S** elsewhere to stop sharing. Pause in the composer cancels the whole turn. A desktop stop revokes access while allowing the model to finish its reply. Changes already made by a desktop app remain in place.
 
 When Cuppet first uses the window, the chat shows **Computer use · Using Finder**, for example. Observe-only access shows **Viewing Finder**. The row stays visible between calls until sharing ends. It shows only the app name (or “the shared window” if unavailable) and is never saved to chat history. It requires no screenshots.
@@ -31,7 +31,9 @@ No backend promises a second independent cursor or universal app support. The pi
 
 Open a separate browser window with just the page you intend to share. With Desktop use enabled, send “Use Safari to inspect this page” in an idle Build chat. The agent can ask to share Safari. For manual selection, click **Share Safari window** before sending. Mentioning a browser in text never grants access.
 
-On macOS, keep the window on a visible desktop for screenshots. Stage Manager can move an inactive window off the display while its accessibility information is still available. If sharing stops, bring the window back into view and select it again. With Stage Manager, placing Cuppet and the target in the same group can help.
+On macOS, a Safari request looks up the Safari application by its bundle ID before applying the picker limit. If its Accessibility window list is empty, Cuppet checks for a main or focused window belonging to the same process. Minimized windows remain excluded. **Check again** starts a fresh lookup within the original two-minute deadline. It never grants access or launches an app.
+
+Keep the window on a visible desktop for screenshots. Stage Manager can move an inactive window off the display while its accessibility information is still available. If sharing stops, bring the window back into view and select it again. With Stage Manager, placing Cuppet and the target in the same group can help.
 
 The permission covers the window, including any tabs, signed-in content and pages that appear in it during the turn. A new window or popup requires another selection. Stop before handling passwords, payments or sensitive confirmations. Some browser controls and web pages expose incomplete accessibility information. Desktop use stops on sensitive controls or loss of the selected window. For a new task, share the window again.
 
@@ -62,6 +64,8 @@ npm run desktop:smoke
 ```
 
 Staging builds the locked crate and probes the executable in `vendor/desktop-use`. Start and release scripts stage for the host platform. Run the Electron smoke in a graphical session. It uses the real status probe, shortcut and floating indicator with simulated window choices. It never requests permissions or operates other apps.
+
+For a macOS picker check, run `npm run desktop:stress:mac -- --picker-only` with Accessibility enabled. It looks up a disposable app by its unique bundle ID before and after launch, then reads one selected window with screenshots off. The fixture toggles its `AXMinimized` attribute to verify exclusion and rediscovery independently of Dock animations.
 
 For live macOS capture testing, run `npm run desktop:stress:mac` in an unlocked graphical session with Accessibility and Screen Recording already granted to the launching app. This opt-in test builds the release helper and creates two overlapping AppKit windows with identical random titles. It uses the production window picker and controller, simulates approval only for its isolated fixture and checks the returned pixels in memory. It sends no input or images to a model. Leave the test windows in place until the test exits.
 
