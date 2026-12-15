@@ -9,6 +9,11 @@ struct Fake {
     replaced: Cell<bool>,
     secret: Cell<bool>,
     input: Cell<bool>,
+    baseline: bool,
+    unfocused: Cell<bool>,
+    input_on_capture: bool,
+    input_on_dispatch: bool,
+    no_frame: Cell<bool>,
     calls: std::rc::Rc<Cell<usize>>,
     frame: Cell<u8>,
     unchanged: Cell<bool>,
@@ -59,23 +64,45 @@ impl Window for Fake {
     fn begin(&mut self, _: Mode) -> Result<()> {
         Ok(())
     }
-    fn perform(&self, _: Option<&bool>, _: &Action, _: Bounds, _: Mode) -> Result<()> {
+    fn perform(&self, _: Option<&bool>, action: &Action, _: Bounds, _: Mode) -> Result<()> {
         self.calls.set(self.calls.get() + 1);
+        if matches!(action, Action::Focus {}) {
+            self.unfocused.set(false);
+            return Ok(());
+        }
+        if self.input_on_dispatch {
+            self.input.set(!self.input.get());
+        }
         if !self.unchanged.get() {
             self.changed.set(!self.changed.get())
         }
         Ok(())
     }
-    fn guard(&self, mode: Mode) -> Result<()> {
-        if self.lost.get() || (mode == Mode::Foreground && self.input.get()) {
+    fn guard(&self) -> Result<()> {
+        if self.lost.get() {
             Err(LOST)
         } else {
             Ok(())
         }
     }
+    fn focused(&self) -> Result<bool> {
+        Ok(!self.unfocused.get())
+    }
+    fn mark_input(&mut self) {
+        self.baseline = self.input.get();
+    }
+    fn input_changed(&self, _: Mode) -> Result<bool> {
+        Ok(self.baseline != self.input.get())
+    }
     fn capture(&self, _: Bounds) -> Result<String> {
         if self.lose_access_on_capture {
             self.lost.set(true);
+        }
+        if self.no_frame.get() {
+            return Err(NO_FRAME);
+        }
+        if self.input_on_capture {
+            self.input.set(!self.input.get());
         }
         Ok(format!("image{}", self.frame.get()))
     }
@@ -143,20 +170,138 @@ fn one_shot_refs_and_scope() {
     assert_eq!(s.target.calls.get(), 1);
 }
 #[test]
-fn stop_and_takeover() {
-    for i in 0..4 {
+fn stop_on_lost_access_expiry_or_sensitive_controls() {
+    for i in 0..3 {
         let mut s = session(Mode::Foreground, false);
         s.observe(false).unwrap();
         match i {
             0 => s.target.lost.set(true),
-            1 => s.target.input.set(true),
-            2 => s.started -= Duration::from_secs(601),
+            1 => s.started -= Duration::from_secs(601),
             _ => s.target.secret.set(true),
         }
         assert!(s.act(1, Some(1), Action::Press {}).is_err());
         assert!(s.observe(false).is_err());
         assert_eq!(s.target.calls.get(), 0)
     }
+}
+#[test]
+fn focus_loss_keeps_the_window_readable_and_invalidates_blocked_actions() {
+    let mut s = session(Mode::Foreground, true);
+    s.observe(true).unwrap();
+    s.target.unfocused.set(true);
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(UNFOCUSED));
+    let view = s.observe(true).unwrap();
+    assert_eq!(view["image"], "image0");
+    assert_eq!(view["focused"], false);
+    assert_eq!(s.act(2, None, Action::Click { x: 2, y: 2 }), Err(UNFOCUSED));
+    s.target.unfocused.set(false);
+    assert_eq!(s.act(2, None, Action::Click { x: 2, y: 2 }), Err(STALE));
+    s.observe(false).unwrap();
+    s.act(3, Some(1), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn input_invalidates_the_action_but_a_new_observation_can_resume_control() {
+    let mut s = session(Mode::Foreground, false);
+    s.observe(false).unwrap();
+    s.target.input.set(true);
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(INTERRUPTED));
+    assert_eq!(s.target.calls.get(), 0);
+    let fresh = s.observe(false).unwrap();
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(STALE));
+    s.act(
+        fresh["snapshotId"].as_u64().unwrap(),
+        Some(1),
+        Action::Press {},
+    )
+    .unwrap();
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn only_transient_pre_dispatch_errors_keep_the_pipe_open() {
+    for error in [STALE, INTERRUPTED, UNFOCUSED, NO_FRAME] {
+        assert_eq!(response(Err(error))["fatal"], false);
+    }
+    for error in [
+        LOST,
+        DENIED,
+        UNCERTAIN,
+        "Invalid desktop request",
+        "Session limit reached",
+    ] {
+        assert_eq!(response(Err(error))["fatal"], true);
+    }
+}
+
+#[test]
+fn background_input_elsewhere_is_allowed_but_takeover_blocks_the_old_action() {
+    let mut s = session(Mode::Background, false);
+    s.target.unfocused.set(true);
+    s.observe(false).unwrap();
+    s.target.input.set(true);
+    s.act(1, Some(1), Action::Press {}).unwrap();
+    s.target.unfocused.set(false);
+    s.target.input.set(false);
+    assert_eq!(s.act(2, Some(1), Action::Press {}), Err(INTERRUPTED));
+    assert_eq!(s.observe(false).unwrap()["focused"], true);
+    assert_eq!(s.act(3, None, Action::Focus {}), Err(DENIED));
+    s.target.unfocused.set(true);
+    s.observe(false).unwrap();
+    s.act(4, Some(1), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 2);
+}
+
+#[test]
+fn foreground_focus_is_explicit_and_yields_to_user_input() {
+    let mut s = session(Mode::Foreground, false);
+    s.target.unfocused.set(true);
+    s.observe(false).unwrap();
+    s.target.input.set(true);
+    assert_eq!(s.act(1, None, Action::Focus {}), Err(INTERRUPTED));
+    assert_eq!(s.target.calls.get(), 0);
+    s.observe(false).unwrap();
+    assert_eq!(s.act(2, None, Action::Focus {}).unwrap()["focused"], true);
+    assert_eq!(s.act(2, None, Action::Key { key: Key::Tab }), Err(STALE));
+    s.act(3, None, Action::Key { key: Key::Tab }).unwrap();
+    assert_eq!(s.target.calls.get(), 2);
+}
+
+#[test]
+fn capture_interruption_and_off_display_frames_never_allow_stale_clicks() {
+    let mut s = session(Mode::Foreground, true);
+    let click = || Action::Click { x: 1, y: 2 };
+    s.observe(true).unwrap();
+    s.target.input_on_capture = true;
+    assert_eq!(s.act(1, None, click()), Err(INTERRUPTED));
+    s.observe(true).unwrap();
+    s.target.input_on_capture = false;
+    assert_eq!(s.act(2, None, click()), Err(INTERRUPTED));
+    s.observe(true).unwrap();
+    s.target.no_frame.set(true);
+    assert_eq!(s.act(3, None, click()), Err(NO_FRAME));
+    let view = s.observe(true).unwrap();
+    assert_eq!(view["screenshotError"], NO_FRAME);
+    assert!(view.get("image").is_none() && view.get("width").is_none());
+    assert_eq!(view["nodes"][0]["label"], "Test");
+    s.target.no_frame.set(false);
+    assert_eq!(s.act(4, None, click()), Err(NO_FRAME));
+    s.observe(true).unwrap();
+    s.act(5, None, click()).unwrap();
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn input_during_dispatch_cannot_confirm_or_replay_an_action() {
+    let mut s = session(Mode::Foreground, false);
+    s.observe(false).unwrap();
+    s.target.input_on_dispatch = true;
+    let reply = s.act(1, Some(1), Action::Press {}).unwrap();
+    assert!(reply["outcome"].as_str().unwrap().contains("Unconfirmed"));
+    s.observe(false).unwrap();
+    assert_eq!(s.act(3, Some(1), Action::Press {}), Err(UNCERTAIN));
+    assert_eq!(s.target.calls.get(), 1);
 }
 #[test]
 fn modes_and_bounds() {

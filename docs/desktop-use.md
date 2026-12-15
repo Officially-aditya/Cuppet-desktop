@@ -16,8 +16,12 @@ The picker expires after two minutes. Access ends on completion, cancellation, d
 | Mode | Available actions |
 | --- | --- |
 | Observe | Inspect the accessibility tree, wait for text and optionally capture the chosen window. |
-| Foreground | Also operate accessible controls and send navigation keys. Click, double-click and drag require an approved screenshot of the current state. Physical input or a focus change can interrupt control. |
-| Background | Use supported accessibility actions without requesting activation or moving the system cursor. An application can still raise a window or change focus in response. |
+| Foreground | Also operate accessible controls and send navigation keys while the window has focus. Click, double-click and drag require an approved screenshot of the current state. |
+| Background | Use supported accessibility actions while working elsewhere. Cuppet does not request activation or move the system cursor. An application can still raise a window or change focus in response. |
+
+Switching windows or typing does not end sharing. Cuppet can still inspect the approved window. In foreground mode, the indicator shows **Waiting for focus** when the window is behind another app. Bring it back to the front or let the agent request focus when you are idle. Observations never raise a window. Use **Stop** to end access.
+
+If you interact between observation and a foreground action, Cuppet discards the pending action. The agent must observe again and reassess the task after you finish. In background mode, input in another window can continue. Linux pauses background actions while the shared window is active. If input interrupts an action already in progress, the agent must hand back control whenever the result is uncertain.
 
 ## Platform limits
 
@@ -33,7 +37,7 @@ Open a separate browser window with just the page you intend to share. With Desk
 
 On macOS, a Safari request looks up the Safari application by its bundle ID before applying the picker limit. If its Accessibility window list is empty, Cuppet checks for a main or focused window belonging to the same process. Minimized windows remain excluded. **Check again** starts a fresh lookup within the original two-minute deadline. It never grants access or launches an app.
 
-Keep the window on a visible desktop for screenshots. Stage Manager can move an inactive window off the display while its accessibility information is still available. If sharing stops, bring the window back into view and select it again. With Stage Manager, placing Cuppet and the target in the same group can help.
+Keep the window on a visible desktop for screenshots. Stage Manager can move an inactive window off the display while its accessibility information is still available. In this case Cuppet returns the accessible controls and a screenshot warning. Bring the window back into view and request a fresh screenshot to resume visual actions. With Stage Manager, placing Cuppet and the target in the same group can help.
 
 The permission covers the window, including any tabs, signed-in content and pages that appear in it during the turn. A new window or popup requires another selection. Stop before handling passwords, payments or sensitive confirmations. Some browser controls and web pages expose incomplete accessibility information. Desktop use stops on sensitive controls or loss of the selected window. For a new task, share the window again.
 
@@ -67,7 +71,9 @@ Staging builds the locked crate and probes the executable in `vendor/desktop-use
 
 For a macOS picker check, run `npm run desktop:stress:mac -- --picker-only` with Accessibility enabled. It looks up a disposable app by its unique bundle ID before and after launch, then reads one selected window with screenshots off. The fixture toggles its `AXMinimized` attribute to verify exclusion and rediscovery independently of Dock animations.
 
-For live macOS capture testing, run `npm run desktop:stress:mac` in an unlocked graphical session with Accessibility and Screen Recording already granted to the launching app. This opt-in test builds the release helper and creates two overlapping AppKit windows with identical random titles. It uses the production window picker and controller, simulates approval only for its isolated fixture and checks the returned pixels in memory. It sends no input or images to a model. Leave the test windows in place until the test exits.
+For a macOS control check with Accessibility only, run `npm run desktop:stress:mac -- --focus-only`. The test changes focus between two temporary windows, checks the rejected action and continued observation, then requests focus and verifies that only the original window's checkbox changed. A separate background grant resets that checkbox with the other window in front.
+
+For live macOS capture testing, run `npm run desktop:stress:mac` in an unlocked graphical session with Accessibility and Screen Recording already granted to the launching app. This opt-in test builds the release helper and creates two overlapping AppKit windows with identical random titles. It includes the focus check with screenshots enabled, uses the production window picker and controller, simulates approval only for its isolated fixture and checks the returned pixels in memory. It sends no input or images to a model. Leave the test windows in place until the test exits.
 
 The test covers fresh helper launches, a 500-snapshot session and the first rejected request, Stop during pending requests, disabled screenshots, resize, closure and helper exit. It prints timings and samples the helper's resident memory. To verify cleanup independently, check macOS capture activity in Control Center during and after the run. Recent activity can remain visible after active sharing has stopped. When available, compare capture starts and stops in the macOS `replayd` log during the same interval, accounting for other apps using screen capture.
 

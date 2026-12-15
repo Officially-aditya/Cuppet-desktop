@@ -306,6 +306,7 @@ export class DesktopController {
     const grant = await a.pipe.request({ op: 'grant', index, mode, screenshots });
     if (!grant.ok || grant.result?.ready !== true || this.#active !== a) throw new Error(grant.error || 'Desktop use stopped.');
     a.appName = grant.result.appName?.trim() || '';
+    a.mode = mode;
     a.observeOnly = mode === 'observe';
     this.notify(this.state());
   }
@@ -352,7 +353,10 @@ export class DesktopController {
       if (this.#active !== a) return;
       const accepted = await this.request('desktop.respond', { token: a.token, requestId: event.requestId, reply });
       if (!accepted || reply.fatal) this.stop(a);
-      else if (a === this.#active) a.indicator.activity(reply.ok ? 'Shared' : 'Rechecking');
+      else if (a === this.#active) {
+        const waitingForFocus = a.mode === 'foreground' && reply.result?.focused === false;
+        a.indicator.activity(!reply.ok ? 'Action paused' : waitingForFocus ? 'Waiting for focus' : 'Shared');
+      }
     } catch {
       this.stop(a);
     }

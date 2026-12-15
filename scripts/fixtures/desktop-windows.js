@@ -38,11 +38,35 @@ function run() {
   const primary = (r, g, b) => $.NSColor.colorWithDisplayP3RedGreenBlueAlpha(r, g, b, 1);
   const target = makeWindow(300, primary(0, 0, 1));
   const other = makeWindow(380, primary(1, 0, 0));
+  const toggle = (win) => {
+    const button = $.NSButton.alloc.initWithFrame($.NSMakeRect(16, 12, 180, 26));
+    button.setButtonType(3); // NSSwitchButton
+    button.title = 'Test toggle';
+    win.contentView.addSubview(button);
+    return button;
+  };
+  const selectedToggle = toggle(target);
+  const otherToggle = toggle(other);
   signal('ready');
   let resized = false;
   let closed = false;
+  let switched = false;
   const deadline = Date.now() + 300000;
   while (!has('quit') && Date.now() < deadline) {
+    if (!switched && has('switch')) {
+      other.makeKeyAndOrderFront(null);
+      switched = true;
+      signal('switched');
+    }
+    if (has('check-toggle') && !has('checked')) {
+      signal('values-' + selectedToggle.state + '-' + otherToggle.state);
+      other.makeKeyAndOrderFront(null);
+      signal('checked');
+    }
+    if (has('check-background') && !has('checked-background')) {
+      signal('background-values-' + selectedToggle.state + '-' + otherToggle.state);
+      signal('checked-background');
+    }
     if (!resized && has('resize')) {
       target.setContentSize($.NSMakeSize(420, 280));
       target.backgroundColor = primary(0, 1, 0);

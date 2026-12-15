@@ -20,6 +20,10 @@ type Result<T> = std::result::Result<T, &'static str>;
 const LOST: &str = "Window closed, changed, or no longer accessible";
 const DENIED: &str = "Desktop action denied";
 const STALE: &str = "Stale snapshot. Observe again";
+const UNFOCUSED: &str = "Window still shared. No input sent. Observe again. Foreground actions need the selected window in front. Wait for the user or use focus when they are idle";
+const INTERRUPTED: &str = "Window still shared. User input interrupted control before dispatch. Wait for the user to finish, then observe again before acting";
+const NO_FRAME: &str = "Window still shared. Screenshot unavailable. Observe without a screenshot or bring the window into view and observe again";
+const UNCERTAIN: &str = "Action outcome uncertain. Do not repeat. Hand back to the user";
 const LIMIT: usize = 256;
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -246,7 +250,21 @@ trait Window: Sized {
         mode: Mode,
     ) -> Result<()>;
     fn capture(&self, bounds: Bounds) -> Result<String>;
-    fn guard(&self, mode: Mode) -> Result<()>;
+    // Identity and permission checks apply even when only reading a window.
+    fn guard(&self) -> Result<()>;
+    fn focused(&self) -> Result<bool>;
+    fn mark_input(&mut self);
+    fn input_changed(&self, mode: Mode) -> Result<bool>;
+    fn check_control(&self, mode: Mode, focusing: bool) -> Result<()> {
+        let focused = self.focused()?;
+        match mode {
+            Mode::Observe => Err(DENIED),
+            Mode::Background if !focused => Ok(()),
+            Mode::Foreground if !focused && !focusing => Err(UNFOCUSED),
+            _ if self.input_changed(mode)? => Err(INTERRUPTED),
+            _ => Ok(()),
+        }
+    }
     fn begin(&mut self, mode: Mode) -> Result<()>;
 }
 struct Session<W: Window> {
@@ -263,13 +281,18 @@ impl<W: Window> Session<W> {
         if self.started.elapsed() > Duration::from_secs(600) || self.count >= 500 {
             return Err("Session limit reached");
         }
-        self.target.guard(self.mode)
+        self.target.guard()
     }
     fn observe(&mut self, image: bool) -> Result<Value> {
         self.previous = None;
         self.check()?;
         if image && !self.screenshots {
             return Err("Screenshots were not approved");
+        }
+        // Mark before reading so input during a slow tree walk or capture
+        // invalidates actions based on this snapshot too.
+        if self.mode != Mode::Observe {
+            self.target.mark_input();
         }
         let tree = self.target.read()?;
         if tree.protected {
@@ -286,27 +309,44 @@ impl<W: Window> Session<W> {
             {
                 return Err("Unsupported window size");
             }
-            result["image"] = json!(self.target.capture(tree.bounds)?);
-            result["width"] = json!(tree.bounds.w);
-            result["height"] = json!(tree.bounds.h);
+            match self.target.capture(tree.bounds) {
+                Ok(frame) => {
+                    result["image"] = json!(frame);
+                    result["width"] = json!(tree.bounds.w);
+                    result["height"] = json!(tree.bounds.h);
+                }
+                Err(NO_FRAME) => result["screenshotError"] = json!(NO_FRAME),
+                Err(error) => return Err(error),
+            }
         }
         self.check()?;
+        if self.mode != Mode::Observe {
+            result["focused"] = json!(self.target.focused()?);
+        }
         self.count += 1;
         self.previous = Some((tree, result["image"].as_str().map(str::to_owned)));
         Ok(result)
     }
     fn act(&mut self, snapshot: u64, reference: Option<usize>, action: Action) -> Result<Value> {
         self.check()?;
-        if self.mode == Mode::Observe || self.uncertain {
+        if self.mode == Mode::Observe {
             return Err(DENIED);
+        }
+        if self.uncertain {
+            return Err(UNCERTAIN);
         }
         if self.count != snapshot {
             return Err(STALE);
         }
         let (before, frame) = self.previous.take().ok_or(STALE)?;
+        let focusing = matches!(action, Action::Focus {});
+        self.target.check_control(self.mode, focusing)?;
         let image = frame.is_some();
         let now = self.target.read()?;
-        if now.protected || before.bounds != now.bounds || before.nodes() != now.nodes() {
+        if now.protected {
+            return Err("Sensitive control detected. Hand back to the user");
+        }
+        if before.bounds != now.bounds || before.nodes() != now.nodes() {
             return Err(STALE);
         }
         let b = now.bounds;
@@ -319,6 +359,11 @@ impl<W: Window> Session<W> {
                 Some("set_value")
             }
             Action::Scroll { .. } => Some("scroll"),
+            Action::Click { .. } | Action::DoubleClick { .. } | Action::Drag { .. }
+                if !image && self.screenshots && self.mode == Mode::Foreground =>
+            {
+                return Err(NO_FRAME);
+            }
             Action::Click { x, y } | Action::DoubleClick { x, y } if point(*x, *y) => None,
             Action::Drag { x, y, end_x, end_y } if point(*x, *y) && point(*end_x, *end_y) => None,
             Action::Focus {} | Action::Key { .. } => None,
@@ -343,25 +388,35 @@ impl<W: Window> Session<W> {
             None
         };
         self.check()?;
+        self.target.check_control(self.mode, focusing)?;
         self.uncertain = true;
-        let unknown = "Action outcome uncertain. Do not repeat. Hand back to the user";
-        self.target
-            .perform(element, &action, b, self.mode)
-            .map_err(|_| unknown)?;
+        if let Err(error) = self.target.perform(element, &action, b, self.mode) {
+            // Backends only report these before dispatch. A partial sequence
+            // must never be retried, even if focus returns.
+            if matches!(error, INTERRUPTED | UNFOCUSED) {
+                self.uncertain = false;
+                return Err(error);
+            }
+            return Err(UNCERTAIN);
+        }
         std::thread::sleep(Duration::from_millis(130));
-        let mut after = self.observe(image).map_err(|_| unknown)?;
+        let interrupted = self.target.check_control(self.mode, focusing).is_err();
+        let mut after = self.observe(image).map_err(|_| UNCERTAIN)?;
         let changed = self.previous.as_ref().is_some_and(|(t, new_frame)| {
-            before.nodes() != t.nodes() || before.bounds != t.bounds || frame != *new_frame
+            before.nodes() != t.nodes()
+                || before.bounds != t.bounds
+                || (new_frame.is_some() && frame != *new_frame)
         });
-        let verified = match &action {
-            Action::SetValue { text } => self
-                .previous
-                .as_ref()
-                .and_then(|(t, _)| t.entries.iter().find(|(_, e)| W::same(e, element.unwrap())))
-                .is_some_and(|(n, _)| n.value == *text),
-            Action::Focus {} => true,
-            _ => changed,
-        };
+        let verified = !interrupted
+            && match &action {
+                Action::SetValue { text } => self
+                    .previous
+                    .as_ref()
+                    .and_then(|(t, _)| t.entries.iter().find(|(_, e)| W::same(e, element.unwrap())))
+                    .is_some_and(|(n, _)| n.value == *text),
+                Action::Focus {} => after["focused"] == true,
+                _ => changed,
+            };
         after["outcome"] = json!(if verified {
             "Observed UI change. Verify the intended effect before continuing"
         } else {
@@ -455,13 +510,18 @@ fn main() {
         let result = serde_json::from_slice(&buf)
             .map_err(|_| "Invalid desktop request")
             .and_then(|req| engine.run(req));
-        let fatal = matches!(result,Err(e) if e!=STALE);
-        let response = match result {
-            Ok(value) => json!({"ok":true,"result":value}),
-            Err(error) => json!({"ok":false,"error":error,"fatal":fatal}),
-        };
-        if writeln!(io::stdout().lock(), "{}", response).is_err() || fatal {
+        let response = response(result);
+        if writeln!(io::stdout().lock(), "{}", response).is_err() || response["fatal"] == true {
             break;
+        }
+    }
+}
+fn response(result: Result<Value>) -> Value {
+    match result {
+        Ok(value) => json!({"ok":true,"result":value}),
+        Err(error) => {
+            let fatal = !matches!(error, STALE | UNFOCUSED | INTERRUPTED | NO_FRAME);
+            json!({"ok":false,"error":error,"fatal":fatal})
         }
     }
 }

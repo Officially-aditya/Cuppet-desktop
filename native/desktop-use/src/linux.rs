@@ -324,7 +324,7 @@ pub struct Target {
     pid: u32,
     title: String,
     client: Option<Client>,
-    start: Instant,
+    observed: Instant,
 }
 impl super::Window for Target {
     type Element = Object;
@@ -358,7 +358,7 @@ impl super::Window for Target {
                         pid,
                         title,
                         client: None,
-                        start: Instant::now(),
+                        observed: Instant::now(),
                     });
                 }
             }
@@ -377,7 +377,7 @@ impl super::Window for Target {
     fn begin(&mut self, mode: Mode) -> Result<()> {
         unsafe {
             self.client = Client::new(self.pid, self.win.bounds()?).ok();
-            self.start = Instant::now();
+            self.guard()?;
             if mode == Mode::Foreground {
                 if self.client.is_none() {
                     return Err("Foreground control needs a uniquely matched X11 window");
@@ -386,15 +386,10 @@ impl super::Window for Target {
                 atspi_component_grab_focus(c.0, null_mut());
                 std::thread::sleep(Duration::from_millis(120));
             }
-            self.guard(mode)
+            self.guard()
         }
     }
-    fn guard(&self, mode: Mode) -> Result<()> {
-        // AT-SPI STATE_ACTIVE on the selected top-level frame indicates
-        // that control has returned to this window.
-        if mode == Mode::Background && self.win.state(1) {
-            return Err("Shared window became active");
-        }
+    fn guard(&self) -> Result<()> {
         if self.win.pid() != self.pid || !self.app.children().iter().any(|w| w.0 == self.win.0) {
             return Err(LOST);
         }
@@ -402,14 +397,26 @@ impl super::Window for Target {
             if c.identify(self.pid, self.win.bounds()?)? != c.id {
                 return Err(LOST);
             }
-            if mode == Mode::Foreground
-                && (c.props(c.root, "_NET_ACTIVE_WINDOW")? != [c.id]
-                    || (c.idle()? as u128) + 5 < self.start.elapsed().as_millis())
-            {
-                return Err(LOST);
-            }
         }
         Ok(())
+    }
+    fn focused(&self) -> Result<bool> {
+        if let Some(c) = &self.client {
+            return Ok(c.props(c.root, "_NET_ACTIVE_WINDOW")? == [c.id]);
+        }
+        Ok(self.win.state(1)) // AT-SPI STATE_ACTIVE
+    }
+    fn mark_input(&mut self) {
+        self.observed = Instant::now();
+    }
+    fn input_changed(&self, mode: Mode) -> Result<bool> {
+        // Background control on Linux yields while the frame is active,
+        // including on Wayland where there is no global idle counter.
+        if mode == Mode::Background {
+            return Ok(true);
+        }
+        let idle = self.client.as_ref().ok_or(LOST)?.idle()?;
+        Ok((idle as u128) + 5 < self.observed.elapsed().as_millis())
     }
     fn read(&self) -> Result<Tree<Object>> {
         let mut t = Tree::new(self.win.bounds()?);
@@ -418,7 +425,7 @@ impl super::Window for Target {
     }
     fn perform(&self, e: Option<&Object>, action: &Action, b: Bounds, mode: Mode) -> Result<()> {
         unsafe {
-            self.guard(mode)?;
+            self.guard()?;
             if self.win.bounds()? != b {
                 return Err(LOST);
             }
@@ -426,6 +433,7 @@ impl super::Window for Target {
                 if e.pid() != self.pid {
                     return Err(LOST);
                 }
+                self.check_control(mode, false)?;
                 let ok = if let Action::SetValue { text } = action {
                     let edit = Object::owned(atspi_accessible_get_editable_text_iface(e.0))?;
                     atspi_editable_text_set_text_contents(
@@ -451,26 +459,31 @@ impl super::Window for Target {
                 return if ok == 0 { Err(DENIED) } else { Ok(()) };
             }
             let c = self.client.as_ref().ok_or(LOST)?;
+            self.check_control(mode, matches!(action, Action::Focus {}))?;
             match *action {
                 Action::Focus {} => {
                     let component =
                         Object::owned(atspi_accessible_get_component_iface(self.win.0))?;
                     if atspi_component_grab_focus(component.0, null_mut()) == 0 {
-                        return Err(DENIED);
+                        return Err(UNFOCUSED);
                     }
                 }
                 Action::Click { x, y } | Action::DoubleClick { x, y } => {
-                    for _ in 0..if matches!(action, Action::Click { .. }) {
+                    for i in 0..if matches!(action, Action::Click { .. }) {
                         1
                     } else {
                         2
                     } {
+                        if i > 0 {
+                            self.check_control(mode, false).map_err(|_| UNCERTAIN)?;
+                        }
                         c.event(b, x, y, 4, 1, 0)?;
                         c.event(b, x, y, 5, 1, 256)?;
                     }
                 }
                 Action::Drag { x, y, end_x, end_y } => {
                     c.event(b, x, y, 4, 1, 0)?;
+                    self.check_control(mode, false).map_err(|_| UNCERTAIN)?;
                     c.event(b, end_x, end_y, 6, 0, 256)?;
                     c.event(b, end_x, end_y, 5, 1, 256)?;
                 }
@@ -491,6 +504,7 @@ impl super::Window for Target {
                             .chunks(map.keysyms_per_keycode as usize)
                             .position(|k| k[0] == sym)
                             .ok_or(DENIED)? as u8;
+                    self.check_control(mode, false)?;
                     c.event(b, 0, 0, 2, code, 0)?;
                     c.event(b, 0, 0, 3, code, 0)?;
                 }

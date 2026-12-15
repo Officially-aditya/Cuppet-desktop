@@ -137,6 +137,53 @@ test('computer use reports one local app status from first request until sharing
   }
 });
 
+test('focus loss and user input pause actions without closing the tool session or prompting again', async t => {
+  const activity = [];
+  const f = fixture(t, {
+    indicator: async () => ({ close() {}, activity: label => activity.push(label) }),
+  });
+  const factory = f.controller.pipe;
+  const replies = [
+    { ok: true, result: { snapshotId: 1, focused: false, nodes: [], screenshotError: 'Off display' } },
+    { ok: false, fatal: false, error: 'Window still shared. No input sent.' },
+    { ok: true, result: { snapshotId: 2, focused: true, nodes: [{ label: 'ready', value: '' }] } },
+    { ok: false, fatal: false, error: 'Window still shared. User input interrupted control before dispatch.' },
+    { ok: true, result: { snapshotId: 3, focused: true, nodes: [] } },
+    { ok: true, result: { snapshotId: 4, focused: true, nodes: [] } },
+    { ok: false, fatal: true, error: 'Window closed' },
+  ];
+  f.controller.pipe = () => {
+    const pipe = factory();
+    const request = pipe.request;
+    pipe.request = async value => {
+      const initial = await request(value);
+      return ['observe', 'act'].includes(value.op) ? replies.shift() : initial;
+    };
+    return pipe;
+  };
+  const session = await f.send();
+  const act = snapshotId => session.execute(call('act', { snapshotId, action: 'press', ref: 1 }));
+  const view = await session.execute(call('observe', { screenshot: true }));
+  assert.equal(JSON.parse(view.output).focused, false);
+  assert.equal(view.contentItems.length, 1);
+  assert.equal(activity.at(-1), 'Waiting for focus');
+  assert.match((await act(1)).output, /No input sent/);
+  assert.equal(activity.at(-1), 'Action paused');
+  assert.equal(f.controller.state().sharing, 'B');
+  assert.equal((await session.execute(call('wait', { contains: 'ready' }))).success, true);
+  assert.match((await act(2)).output, /User input interrupted/);
+  assert.equal(f.controller.state().activity.appName, 'File Manager');
+  assert.equal((await session.execute(call('observe'))).success, true);
+  assert.equal((await act(3)).success, true);
+  assert.equal(activity.at(-1), 'Shared');
+  assert.deepEqual(f.lifecycle, ['confirm']);
+  assert.deepEqual(f.requests.filter(r => r.op === 'act').map(r => r.snapshotId), [1, 2, 3]);
+  assert.equal((await session.execute(call('observe'))).success, false);
+  assert.equal(f.controller.state().sharing, '');
+  assert.equal(session.pendingOrLive, false);
+  assert.deepEqual(replies, []);
+});
+
 test('consent cancellation, Plan mode, expired picker and unavailable emergency stop fail closed', async (t) => {
   for (const options of [
     { confirm: async () => false },

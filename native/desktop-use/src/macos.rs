@@ -277,7 +277,7 @@ pub struct Target {
     inputs: u32,
 }
 impl Target {
-    fn focused(&self) -> bool {
+    fn is_focused(&self) -> bool {
         self.ax
             .attr("AXFrontmost")
             .is_some_and(|v| unsafe { v.0 == kCFBooleanTrue })
@@ -288,7 +288,7 @@ impl Target {
             .activateWithOptions(NSApplicationActivationOptions::empty());
         self.window.perform("AXRaise")?;
         for _ in 0..15 {
-            if self.focused() {
+            if self.is_focused() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(40));
@@ -377,7 +377,7 @@ impl Target {
     }
     fn mouse(&self, b: Bounds, x: u32, y: u32, kind: u32, count: i64) -> Result<()> {
         unsafe {
-            self.guard(Mode::Foreground)?;
+            self.guard()?;
             let p = Point {
                 x: b.x as f64 + x as f64,
                 y: b.y as f64 + y as f64,
@@ -399,6 +399,14 @@ impl Target {
                 Handle::owned(CGEventCreateMouseEvent(null_mut(), kind, p, 0)).ok_or(DENIED)?;
             CGEventSetIntegerValueField(event.0, 1, count);
             CGEventSetFlags(event.0, 0);
+            if let Err(error) = self.check_control(Mode::Foreground, false) {
+                // Only the first mouse-down can be safely refused as unsent.
+                return Err(if kind == 1 && count == 1 {
+                    error
+                } else {
+                    UNCERTAIN
+                });
+            }
             CGEventPostToPid(self.app.processIdentifier(), event.0);
             Ok(())
         }
@@ -410,7 +418,7 @@ fn check_capture_frame(frame: NSRect, displays: impl IntoIterator<Item = NSRect>
     if displays.into_iter().any(|d| CGRectIntersectsRect(frame, d)) {
         Ok(())
     } else {
-        Err("Bring the window onto a visible desktop and share it again")
+        Err(NO_FRAME)
     }
 }
 
@@ -520,17 +528,18 @@ impl Window for Target {
         a.same(b)
     }
     fn begin(&mut self, mode: Mode) -> Result<()> {
-        self.inputs = inputs();
-        self.guard(Mode::Observe)?;
+        self.guard()?;
         if self.window.label("AXTitle") != self.selected_title {
             return Err("Window title changed. Select the window again");
         }
         if mode == Mode::Foreground {
-            self.focus()?
+            // Activation is best effort. Stage Manager can leave the window
+            // behind another app even though its AX handle remains valid.
+            let _ = self.focus();
         }
-        self.guard(mode)
+        self.guard()
     }
-    fn guard(&self, mode: Mode) -> Result<()> {
+    fn guard(&self) -> Result<()> {
         if !unsafe { AXIsProcessTrusted() }
             || self.app.isTerminated()
             || protected_title(&self.window.label("AXTitle"))
@@ -546,13 +555,16 @@ impl Window for Target {
         {
             return Err(LOST);
         }
-        if mode == Mode::Background && self.focused() && self.inputs != inputs() {
-            return Err("User took control of the shared window");
-        }
-        if mode == Mode::Foreground && (!self.focused() || self.inputs != inputs()) {
-            return Err("Focus changed or user took control");
-        }
         Ok(())
+    }
+    fn focused(&self) -> Result<bool> {
+        Ok(self.is_focused())
+    }
+    fn mark_input(&mut self) {
+        self.inputs = inputs();
+    }
+    fn input_changed(&self, _: Mode) -> Result<bool> {
+        Ok(self.inputs != inputs())
     }
     fn read(&self) -> Result<Tree<Handle>> {
         let mut t = Tree::new(self.window.bounds()?);
@@ -560,7 +572,7 @@ impl Window for Target {
         Ok(t)
     }
     fn perform(&self, e: Option<&Handle>, a: &Action, b: Bounds, mode: Mode) -> Result<()> {
-        self.guard(mode)?;
+        self.guard()?;
         if self.window.bounds()? != b {
             return Err(LOST);
         }
@@ -568,6 +580,7 @@ impl Window for Target {
             if !e.belongs_to(&self.window) {
                 return Err(LOST);
             }
+            self.check_control(mode, false)?;
             return match a {
                 Action::Press {} => e.perform("AXPress"),
                 Action::Scroll { direction } => e.perform(if *direction == Direction::Up {
@@ -589,8 +602,9 @@ impl Window for Target {
                 _ => Err(DENIED),
             };
         }
+        self.check_control(mode, matches!(a, Action::Focus {}))?;
         match *a {
-            Action::Focus {} => self.focus(),
+            Action::Focus {} => self.focus().map_err(|_| UNFOCUSED),
             Action::Key { key } => unsafe {
                 let code = [123, 124, 126, 125, 48, 53, 115, 119][key as usize];
                 for down in [true, false] {
@@ -652,7 +666,7 @@ impl Window for Target {
                             .is_some_and(|app| app.processID() == pid)
                 });
                 let Some(window) = found else {
-                    let _ = tx.send(Err(LOST));
+                    let _ = tx.send(Err(NO_FRAME));
                     return;
                 };
                 if let Err(reason) = check_capture_frame(
@@ -677,7 +691,7 @@ impl Window for Target {
                     let result = (|| {
                         let img = img.as_ref();
                         if img.is_none() {
-                            return Err("macOS could not capture the window. Make it visible and share it again");
+                            return Err(NO_FRAME);
                         }
                         if CGImage::width(img) != b.w as usize
                             || CGImage::height(img) != b.h as usize
@@ -698,16 +712,14 @@ impl Window for Target {
                 );
             });
             SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true,true,&block);
-            let image = rx
-                .recv_timeout(Duration::from_secs(5))
-                .map_err(|_| LOST)??;
+            let image = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| LOST)?;
             if !CGPreflightScreenCaptureAccess()
                 || self.window.window_id()? != id
                 || self.window.bounds()? != b
             {
                 return Err(LOST);
             }
-            Ok(image)
+            image
         }
     }
 }

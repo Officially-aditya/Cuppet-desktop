@@ -15,7 +15,8 @@ import { DesktopController, DesktopPipe } from '../src/main/desktop-use-controll
 
 assert.equal(process.platform, 'darwin', 'Requires a graphical macOS session');
 const pickerOnly = process.argv.includes('--picker-only');
-const root = process.argv.slice(2).find(arg => arg !== '--picker-only') || fileURLToPath(new URL('../vendor/', import.meta.url));
+const focusOnly = process.argv.includes('--focus-only');
+const root = process.argv.slice(2).find(arg => !arg.startsWith('--')) || fileURLToPath(new URL('../vendor/', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'desktop-stress-'));
 const title = 'Fixture ' + randomUUID();
 const bundleId = 'test.framecheck.' + randomUUID();
@@ -157,10 +158,78 @@ async function checkPicker(visible) {
   }
 }
 
+// The fixture switches between two own, identically titled windows. Never
+// activate, capture or operate a user window to manufacture a focus change.
+async function checkFocusRecovery(mode) {
+  const pipe = new DesktopPipe(controller.binary, () => {});
+  try {
+    const list = await pipe.request({ op: 'list', bundleId });
+    assert.ok(list.ok, list.error);
+    const { windows } = list.result;
+    assert.equal(windows.length, 2);
+    assert.ok(windows.every(w => w.startsWith('FrameCheck · ' + bundleId + ' · ') && w.endsWith(' · ' + title)));
+    const x = windows.map(w => Number(w.match(/ · \((-?\d+), /)?.[1]));
+    assert.ok(x.every(Number.isFinite) && x[0] !== x[1]);
+    const index = x.indexOf(Math.min(...x));
+    const grant = await pipe.request({ op: 'grant', index, mode, screenshots: !focusOnly });
+    assert.ok(grant.ok, grant.error);
+    const read = async () => {
+      const view = await pipe.request({ op: 'observe', screenshot: !focusOnly });
+      assert.ok(view.ok, view.error);
+      if (!focusOnly) assert.ok(view.result.image, view.result.screenshotError);
+      return view.result;
+    };
+    const toggle = view => {
+      const button = view.nodes.find(n => n.label === 'Test toggle' && n.actions.includes('press'));
+      assert.ok(button, 'Fixture toggle missing');
+      return { op: 'act', snapshotId: view.snapshotId, ref: button.ref, input: { action: 'press' } };
+    };
+    const initial = await read();
+    if (mode === 'background') {
+      // The fixture returned focus to the decoy after checking the first press.
+      assert.equal(initial.focused, false);
+      assert.equal(initial.nodes.find(n => n.label === 'Test toggle')?.value, '1');
+      const reset = await pipe.request(toggle(initial));
+      assert.ok(reset.ok, reset.error);
+      assert.match(reset.result.outcome, /Observed UI change/);
+      signal('check-background');
+      await waitForFixture('checked-background');
+      assert.ok(existsSync(join(dir, 'background-values-0-0')), 'Background press must only reset the selected checkbox');
+      console.log('Verified background control of the original inactive window while its twin was in front.');
+      return;
+    }
+    assert.equal(initial.focused, true);
+    signal('switch');
+    await waitForFixture('switched');
+    const blocked = await pipe.request(toggle(initial));
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.fatal, false);
+    assert.match(blocked.error, /Window still shared/);
+    const inactive = await read();
+    assert.equal(inactive.focused, false);
+    const raised = await pipe.request({ op: 'act', snapshotId: inactive.snapshotId, input: { action: 'focus' } });
+    assert.ok(raised.ok, raised.error);
+    assert.equal(raised.result.focused, true);
+    const stale = await pipe.request(toggle(initial));
+    assert.equal(stale.fatal, false);
+    assert.match(stale.error, /Stale snapshot/);
+    const result = await pipe.request(toggle(raised.result));
+    assert.ok(result.ok, result.error);
+    assert.equal(result.result.nodes.find(n => n.label === 'Test toggle')?.value, '1');
+    assert.match(result.result.outcome, /Observed UI change/);
+    signal('check-toggle');
+    await waitForFixture('checked');
+    assert.ok(existsSync(join(dir, 'values-1-0')), 'Selected checkbox should be on and the other off');
+    console.log('Verified focus loss, continued observation, explicit refocus and one isolated action on the original window.');
+  } finally {
+    pipe.close();
+  }
+}
+
 async function stress() {
   const status = await controller.status();
   assert.ok(status.ready && status.accessibility, 'Stage the helper and grant Accessibility to the launching app first');
-  if (!pickerOnly) assert.ok(status.screen, 'Screen Recording permission required for the capture stress test');
+  if (!pickerOnly && !focusOnly) assert.ok(status.screen, 'Screen Recording permission required for the capture stress test');
   controller.enable(true);
   await checkPicker(false);
   const source = fileURLToPath(new URL('./fixtures/desktop-windows.js', import.meta.url));
@@ -184,6 +253,9 @@ async function stress() {
     console.log('Verified exclusion and rediscovery as the fixture toggled AXMinimized.');
     return;
   }
+  await checkFocusRecovery('foreground');
+  await checkFocusRecovery('background');
+  if (focusOnly) return;
   for (let i = 0; i < 10; i++) {
     await start();
     for (let id = 1; id <= 5; id++) await capture(id);

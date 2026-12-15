@@ -117,7 +117,7 @@ impl Target {
         Ok(())
     }
     unsafe fn pointer(&self, b: Bounds, x: u32, y: u32, msg: u32) -> Result<()> {
-        self.guard(Mode::Foreground)?;
+        self.guard()?;
         let mut p = POINT {
             x: b.x + x as i32,
             y: b.y + y as i32,
@@ -131,6 +131,13 @@ impl Target {
             return Err(DENIED);
         }
         let l = LPARAM(((p.y << 16) | (p.x & 65535)) as isize);
+        if let Err(error) = self.check_control(Mode::Foreground, false) {
+            return Err(if msg == WM_LBUTTONDOWN {
+                error
+            } else {
+                UNCERTAIN
+            });
+        }
         PostMessageW(Some(hit), msg, WPARAM(usize::from(msg != WM_LBUTTONUP)), l).map_err(|_| LOST)
     }
 }
@@ -231,15 +238,14 @@ impl Window for Target {
     }
     fn begin(&mut self, mode: Mode) -> Result<()> {
         unsafe {
-            self.last = last_input();
-            self.guard(Mode::Observe)?;
+            self.guard()?;
             if mode == Mode::Foreground {
                 let _ = SetForegroundWindow(self.hwnd);
             }
-            self.guard(mode)
+            self.guard()
         }
     }
-    fn guard(&self, mode: Mode) -> Result<()> {
+    fn guard(&self) -> Result<()> {
         unsafe {
             let mut pid = 0;
             GetWindowThreadProcessId(self.hwnd, Some(&mut pid));
@@ -253,21 +259,17 @@ impl Window for Target {
             {
                 return Err(LOST);
             }
-            if mode == Mode::Background
-                && GetForegroundWindow() == self.hwnd
-                && self.last != last_input()
-            {
-                return Err("User took control of the shared window");
-            }
-            if mode == Mode::Foreground
-                && (GetForegroundWindow() != self.hwnd
-                    || self.last == 0
-                    || self.last != last_input())
-            {
-                return Err("Focus changed or user took control");
-            }
             Ok(())
         }
+    }
+    fn focused(&self) -> Result<bool> {
+        Ok(unsafe { GetForegroundWindow() == self.hwnd })
+    }
+    fn mark_input(&mut self) {
+        self.last = last_input();
+    }
+    fn input_changed(&self, _: Mode) -> Result<bool> {
+        Ok(self.last == 0 || self.last != last_input())
     }
     fn read(&self) -> Result<Tree<Element>> {
         unsafe {
@@ -283,10 +285,11 @@ impl Window for Target {
     }
     fn perform(&self, e: Option<&Element>, a: &Action, b: Bounds, mode: Mode) -> Result<()> {
         unsafe {
-            self.guard(mode)?;
+            self.guard()?;
             if bounds(self.hwnd)? != b {
                 return Err(LOST);
             }
+            self.check_control(mode, matches!(a, Action::Focus {}))?;
             match *a {
                 Action::Press {} => {
                     let e = e.ok_or(DENIED)?;
@@ -320,7 +323,7 @@ impl Window for Target {
                         },
                     )
                     .map_err(|_| DENIED),
-                Action::Focus {} => SetForegroundWindow(self.hwnd).ok().map_err(|_| DENIED),
+                Action::Focus {} => SetForegroundWindow(self.hwnd).ok().map_err(|_| UNFOCUSED),
                 Action::Key { key } => {
                     let code = [37, 39, 38, 40, 9, 27, 36, 35][key as usize];
                     let mut info = GUITHREADINFO {
@@ -332,6 +335,7 @@ impl Window for Target {
                     if GetAncestor(info.hwndFocus, GA_ROOT) != self.hwnd {
                         return Err(DENIED);
                     }
+                    self.check_control(mode, false)?;
                     for msg in [WM_KEYDOWN, WM_KEYUP] {
                         PostMessageW(Some(info.hwndFocus), msg, WPARAM(code), LPARAM(1))
                             .map_err(|_| DENIED)?;
