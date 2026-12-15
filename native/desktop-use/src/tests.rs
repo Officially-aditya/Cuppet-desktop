@@ -13,6 +13,8 @@ struct Fake {
     unfocused: Cell<bool>,
     input_on_capture: bool,
     input_on_dispatch: bool,
+    blur_on_dispatch: bool,
+    paused: Cell<bool>,
     no_frame: Cell<bool>,
     calls: std::rc::Rc<Cell<usize>>,
     frame: Cell<u8>,
@@ -68,19 +70,22 @@ impl Window for Fake {
         self.calls.set(self.calls.get() + 1);
         if matches!(action, Action::Focus {}) {
             self.unfocused.set(false);
-            return Ok(());
+        } else if !self.unchanged.get() {
+            self.changed.set(!self.changed.get())
         }
         if self.input_on_dispatch {
             self.input.set(!self.input.get());
         }
-        if !self.unchanged.get() {
-            self.changed.set(!self.changed.get())
+        if self.blur_on_dispatch {
+            self.unfocused.set(true);
         }
         Ok(())
     }
     fn guard(&self) -> Result<()> {
         if self.lost.get() {
             Err(LOST)
+        } else if self.paused.get() {
+            Err(WINDOW_PENDING)
         } else {
             Ok(())
         }
@@ -221,8 +226,16 @@ fn input_invalidates_the_action_but_a_new_observation_can_resume_control() {
 
 #[test]
 fn only_transient_pre_dispatch_errors_keep_the_pipe_open() {
-    for error in [STALE, INTERRUPTED, UNFOCUSED, NO_FRAME] {
-        assert_eq!(response(Err(error))["fatal"], false);
+    for (error, reason) in [
+        (STALE, "stale"),
+        (INTERRUPTED, "input"),
+        (UNFOCUSED, "focus"),
+        (NO_FRAME, "frame"),
+        (WINDOW_PENDING, "window"),
+    ] {
+        let reply = response(Err(error));
+        assert_eq!(reply["fatal"], false);
+        assert_eq!(reply["pause"], reason);
     }
     for error in [
         LOST,
@@ -232,6 +245,68 @@ fn only_transient_pre_dispatch_errors_keep_the_pipe_open() {
         "Session limit reached",
     ] {
         assert_eq!(response(Err(error))["fatal"], true);
+    }
+}
+
+#[test]
+fn temporarily_missing_controls_never_revive_a_consumed_snapshot() {
+    let mut s = session(Mode::Foreground, false);
+    s.observe(false).unwrap();
+    s.target.paused.set(true);
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(WINDOW_PENDING));
+    s.target.paused.set(false);
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(STALE));
+    s.observe(false).unwrap();
+    s.act(2, Some(1), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn explicit_focus_survives_visual_churn_and_a_second_switch_without_replaying_input() {
+    let mut s = session(Mode::Foreground, true);
+    s.target.unfocused.set(true);
+    s.observe(true).unwrap();
+    s.target.frame.set(1);
+    s.target.blur_on_dispatch = true;
+    let view = s.act(1, None, Action::Focus {}).unwrap();
+    assert_eq!(view["focused"], false);
+    assert_eq!(view["status"], "paused");
+    assert_eq!(s.target.calls.get(), 1);
+    s.target.blur_on_dispatch = false;
+    s.observe(true).unwrap();
+    assert_eq!(s.act(3, None, Action::Focus {}).unwrap()["focused"], true);
+    s.act(4, Some(1), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 3);
+}
+
+#[test]
+fn confirmed_field_value_survives_focus_switch_but_unverified_effects_stay_locked() {
+    for changed in [true, false] {
+        let mut s = session(Mode::Foreground, false);
+        s.observe(false).unwrap();
+        s.target.blur_on_dispatch = true;
+        s.target.unchanged.set(!changed);
+        let view = s
+            .act(
+                1,
+                Some(1),
+                Action::SetValue {
+                    text: "true".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(view["focused"], false);
+        s.target.blur_on_dispatch = false;
+        s.target.unfocused.set(false);
+        s.observe(false).unwrap();
+        let next = s.act(3, Some(1), Action::Press {});
+        if changed {
+            assert!(next.is_ok());
+            assert_eq!(s.target.calls.get(), 2);
+        } else {
+            assert_eq!(next, Err(UNCERTAIN));
+            assert_eq!(s.target.calls.get(), 1);
+        }
     }
 }
 

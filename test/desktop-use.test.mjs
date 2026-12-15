@@ -184,6 +184,134 @@ test('focus loss and user input pause actions without closing the tool session o
   assert.deepEqual(replies, []);
 });
 
+test('the agent gets fresh controls after an interrupted action, without a second dispatch or approval', async t => {
+  for (const reason of ['focus', 'input', 'stale', 'frame', 'window']) {
+    const f = fixture(t);
+    const create = f.controller.pipe;
+    const replies = [
+      { ok: true, result: { snapshotId: 1, nodes: [] } },
+      { ok: false, fatal: false, pause: reason, error: 'Window still shared.' },
+      { ok: true, result: { snapshotId: 2, focused: false, nodes: [{ label: 'new', value: '' }] } },
+      { ok: true, result: { snapshotId: 3, focused: true, nodes: [] } },
+    ];
+    f.controller.pipe = onExit => {
+      const pipe = create(onExit);
+      const request = pipe.request;
+      pipe.request = async req => {
+        const initial = await request(req);
+        return ['observe', 'act'].includes(req.op) ? replies.shift() : initial;
+      };
+      return pipe;
+    };
+    f.controller.enable(true);
+    const desktop = offer(f);
+    assert.ok((await desktop.execute(call('request_access', { app: 'B', mode: 'foreground', screenshots: true }))).success);
+    await desktop.execute(call('observe', { screenshot: true }));
+    const result = await desktop.execute(call('act', { snapshotId: 1, action: 'press', ref: 1 }));
+    assert.equal(result.success, true, result.output);
+    const state = JSON.parse(result.output);
+    assert.equal(state.status, 'paused');
+    assert.equal(state.actionSent, false);
+    assert.equal(state.reason, reason);
+    assert.equal(state.nodes[0].label, 'new');
+    assert.equal(state.snapshotId, 2);
+    assert.match(state.nextStep, /focus/);
+    assert.equal(result.contentItems.length, 1);
+    assert.deepEqual(f.requests.at(-1), { op: 'observe' });
+    assert.equal(f.requests.filter(r => r.op === 'act').length, 1);
+    assert.ok((await desktop.execute(call('act', { snapshotId: 2, action: 'focus' }))).success);
+    assert.deepEqual(f.lifecycle, ['confirm']);
+    assert.deepEqual(replies, []);
+    desktop.close();
+  }
+});
+
+test('a busy or mode-limited desktop never tells the provider the live grant is unavailable', async t => {
+  const f = fixture(t);
+  f.controller.enable(true);
+  const desktop = offer(f);
+  assert.ok((await desktop.execute(call('request_access', { app: 'B', mode: 'background' }))).success);
+  const read = desktop.execute(call('observe'));
+  assert.match((await desktop.execute(call('observe'))).output, /in progress/i);
+  assert.ok((await read).success);
+  for (const request of [call('request_access', { app: 'A' }), call('act', { snapshotId: 1, action: 'focus' }),
+    call('act', { snapshotId: 1, action: 'click', x: 2, y: 3 }), call('observe', { screenshot: true })]) {
+    const reply = await desktop.execute(request);
+    assert.equal(reply.success, false);
+    assert.match(reply.output, /still shared.*background/i);
+    assert.doesNotMatch(reply.output, /unavailable/i);
+  }
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'observe']);
+  assert.ok((await desktop.execute(call('observe'))).success);
+});
+
+test('Stop during automatic recovery discards the fresh state and never retries input', async t => {
+  const f = fixture(t);
+  const create = f.controller.pipe;
+  const pending = Promise.withResolvers();
+  const recovering = Promise.withResolvers();
+  f.controller.pipe = onExit => {
+    const pipe = create(onExit);
+    const request = pipe.request;
+    pipe.request = async req => {
+      const initial = await request(req);
+      if (req.op === 'act') return { ok: false, fatal: false, pause: 'focus', error: 'Window still shared.' };
+      if (req.op === 'observe') {
+        recovering.resolve();
+        return pending.promise;
+      }
+      return initial;
+    };
+    return pipe;
+  };
+  const desktop = await f.send();
+  const result = desktop.execute(call('act', { snapshotId: 1, action: 'press', ref: 1 }));
+  assert.equal(await Promise.race([recovering.promise.then(() => true), result.then(() => false)]), true);
+  f.stop();
+  pending.resolve({ ok: true, result: { nodes: [], image: marker } });
+  assert.equal((await result).success, false);
+  assert.doesNotMatch(JSON.stringify(await result), new RegExp(marker));
+  assert.equal(desktop.pendingOrLive, false);
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'act', 'observe']);
+});
+
+test('temporary loss of a window during recovery returns no stale controls and wait can see it restored', async t => {
+  const activity = [];
+  const f = fixture(t, { indicator: async () => ({ close() {}, activity: label => activity.push(label) }) });
+  const create = f.controller.pipe;
+  const missing = { ok: false, fatal: false, pause: 'window', error: 'Window still shared.' };
+  const replies = [
+    { ok: false, fatal: false, pause: 'stale', error: 'Stale snapshot.' },
+    missing, missing,
+    { ok: true, result: { snapshotId: 2, focused: false, nodes: [{ label: 'restored', value: '' }] } },
+    { ok: false, fatal: true, error: 'Window closed' },
+  ];
+  f.controller.pipe = onExit => {
+    const pipe = create(onExit);
+    const request = pipe.request;
+    pipe.request = async req => {
+      const initial = await request(req);
+      return ['observe', 'act'].includes(req.op) ? replies.shift() : initial;
+    };
+    return pipe;
+  };
+  const desktop = await f.send('background', false);
+  const act = snapshotId => desktop.execute(call('act', { snapshotId, action: 'press', ref: 1 }));
+  const paused = JSON.parse((await act(1)).output);
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.reason, 'window');
+  assert.equal(paused.actionSent, false);
+  assert.equal(paused.snapshotId, undefined);
+  assert.equal(paused.nodes, undefined);
+  assert.equal(activity.at(-1), 'Waiting for window');
+  const fresh = JSON.parse((await desktop.execute(call('wait', { contains: 'restored' }))).output);
+  assert.equal(fresh.snapshotId, 2);
+  assert.match(fresh.nextStep, /without taking focus/);
+  assert.equal((await act(2)).success, false);
+  assert.equal(desktop.pendingOrLive, false);
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'act', 'observe', 'observe', 'observe', 'act']);
+});
+
 test('consent cancellation, Plan mode, expired picker and unavailable emergency stop fail closed', async (t) => {
   for (const options of [
     { confirm: async () => false },

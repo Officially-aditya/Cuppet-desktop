@@ -355,7 +355,8 @@ export class DesktopController {
       if (!accepted || reply.fatal) this.stop(a);
       else if (a === this.#active) {
         const waitingForFocus = a.mode === 'foreground' && reply.result?.focused === false;
-        a.indicator.activity(!reply.ok ? 'Action paused' : waitingForFocus ? 'Waiting for focus' : 'Shared');
+        const paused = !reply.ok || reply.result?.status === 'paused';
+        a.indicator.activity(reply.pause === 'window' ? 'Waiting for window' : waitingForFocus ? 'Waiting for focus' : paused ? 'Action paused' : 'Shared');
       }
     } catch {
       this.stop(a);

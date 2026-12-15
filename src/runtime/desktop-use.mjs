@@ -6,7 +6,38 @@ export const isDesktopTool = (name) => /^cuppet_desktop_/i.test(String(name ?? '
 const integer = { type: 'integer', minimum: 1 };
 const coordinate = { type: 'integer', minimum: 0 };
 const screenshot = { type: 'boolean', description: 'Include the selected window as an image.' };
-const failure = (output = 'Desktop access is unavailable for this turn.') => ({ success: false, output, paths: [], mutation: false });
+const failure = (output = 'Invalid desktop arguments.') => ({ success: false, output, paths: [], mutation: false });
+const pauses = new Set(['focus', 'input', 'stale', 'frame', 'window']);
+const paused = reply => reply?.ok === false && reply.fatal === false && pauses.has(reply.pause);
+function sharedMode(mode, images) {
+  const controls = mode === 'observe' ? 'Only observation and waiting are allowed.'
+    : mode === 'background' ? 'Use press, set_value or scroll with a current control reference. Focus, keys and pointer input are disabled.'
+    : 'Only a focused window accepts input. Request focus only when the user is idle.';
+  return 'Window still shared in ' + mode + ' mode. ' + controls + (images ? '' : ' Screenshots are off.') +
+    ' Use cuppet_desktop_observe. Do not request access again.';
+}
+function recoveryState(reply, pause, mode) {
+  if (pause || paused(reply)) {
+    const cause = reply.ok ? pause : reply;
+    return {
+      status: 'paused',
+      ...(pause && { actionSent: false }),
+      reason: cause.pause,
+      message: cause.error,
+      nextStep: !reply.ok
+        ? 'Wait for the same window to settle or be restored, then call cuppet_desktop_observe. Access is still granted.'
+        : mode === 'foreground' && reply.result.focused === false
+          ? 'Wait for the user to finish. When idle, use focus with this snapshotId, then observe again.'
+          : 'Wait for the user to finish. Reassess these controls before continuing. Observe again for any visual action.',
+    };
+  }
+  if (reply.result.focused === false && !reply.result.outcome) {
+    return { nextStep: mode === 'background'
+      ? 'The window is still shared. Use press, set_value or scroll with these controls without taking focus.'
+      : 'The window is still shared. Continue inspecting it. For input, use focus with this snapshotId only when the user is idle.' };
+  }
+  return {};
+}
 const tool = (name, description, properties, required = []) => ({
   type: 'function',
   function: {
@@ -59,7 +90,7 @@ function catalog(mode, images) {
       : [
           tool(
             'act',
-            'Perform one action using the latest snapshot. Use ref for press, set_value (replace with text) or scroll. For visual actions use window coordinates in the reported width and height from a screenshot. Yield to user input and observe again before continuing. In foreground mode only, use focus if needed when the user is idle. Verify the new state. Never retry an uncertain action or act on sensitive prompts, passwords, purchases, sending or destructive confirmations.',
+            'Perform one action using the latest snapshot. Use ref for press, set_value (replace with text) or scroll. For visual actions use window coordinates in the reported width and height from a screenshot. If paused, the window remains shared. Yield to user input, review the fresh controls and follow nextStep. In foreground mode only, use focus if needed when the user is idle. Verify the new state. Never retry an uncertain action or act on sensitive prompts, passwords, purchases, sending or destructive confirmations.',
             {
               snapshotId: integer,
               action: { type: 'string', enum: actions },
@@ -147,9 +178,12 @@ export class DesktopHost {
       get pendingOrLive() { return requested && available(); },
       definitions: () => (available() ? tools : []),
       execute: async (call) => {
-        if (busy || !available() || !tools.some((t) => t.function.name === call.name)) return failure();
+        if (!available()) return failure('Desktop sharing has ended for this message. Do not retry.');
+        if (busy) return failure('A desktop request is in progress. Wait for its result before making another call.');
         if (!requested && call.name !== 'cuppet_desktop_request_access')
           return failure('No window is shared. Call cuppet_desktop_request_access first.');
+        const schema = tools.find(t => t.function.name === call.name)?.function.parameters;
+        if (!schema) return failure(sharedMode(mode, imagesAllowed));
         busy = true;
         try {
           if (typeof call.arguments !== 'string' || Buffer.byteLength(call.arguments) > 12000)
@@ -158,24 +192,27 @@ export class DesktopHost {
           if (!args || typeof args !== 'object' || Array.isArray(args)) return failure();
           // A provider may keep the optional fields from the initial tool list.
           if (offered && call.name === 'cuppet_desktop_observe' && args.screenshot === false) delete args.screenshot;
-          const schema = tools.find((t) => t.function.name === call.name).function.parameters;
+          if (requested && ((call.name === 'cuppet_desktop_act' && !schema.properties.action.enum.includes(args.action)) ||
+              (call.name === 'cuppet_desktop_observe' && args.screenshot === true && !imagesAllowed)))
+            return failure(sharedMode(mode, imagesAllowed));
           if (
             Object.keys(args).some((k) => !Object.hasOwn(schema.properties, k)) ||
             schema.required.some((k) => !Object.hasOwn(args, k))
           )
             return failure('Invalid desktop arguments.');
           if (!requested) {
-            const { app, mode = 'observe', screenshots = false } = args;
-            if (!validDesktopApp(app) || !schema.properties.mode.enum.includes(mode) || typeof screenshots !== 'boolean')
+            const { app, mode: requestedMode = 'observe', screenshots = false } = args;
+            if (!validDesktopApp(app) || !schema.properties.mode.enum.includes(requestedMode) || typeof screenshots !== 'boolean')
               return failure('Invalid desktop access request.');
             if (this.#active) return failure('Another chat is using Desktop use.');
             requested = true;
             this.#active = active;
-            const approval = await send({ op: 'access', app: app.trim(), mode, screenshots, origin });
+            const approval = await send({ op: 'access', app: app.trim(), mode: requestedMode, screenshots, origin });
             if (approval?.ok !== true || !available()) {
               close();
               return failure(approval?.error || 'Window sharing was cancelled or stopped. Do not retry.');
             }
+            mode = requestedMode;
             tools = catalog(mode, screenshots);
             imagesAllowed = screenshots;
             return {
@@ -185,7 +222,7 @@ export class DesktopHost {
               output: 'Shared for this message. Mode: ' + mode + '. Screenshots: ' + (screenshots ? 'allowed' : 'off') + '. Call cuppet_desktop_observe now.',
             };
           }
-          let reply;
+          let reply, pause;
           if (call.name === 'cuppet_desktop_wait') {
             const { contains, timeoutMs = 4000 } = args;
             if (
@@ -200,20 +237,32 @@ export class DesktopHost {
             const until = Date.now() + timeoutMs;
             do {
               reply = await send({ op: 'observe' });
-              if (!reply?.ok || reply.result.nodes.some((n) => [n.label, n.value].some((s) => s.includes(contains)))) break;
-              if (Date.now() >= until) return failure('Timed out. Observe again.');
-              await sleep(300, undefined, { signal });
+              if (reply?.ok ? reply.result.nodes.some(n => [n.label, n.value].some(s => s.includes(contains))) : !paused(reply)) break;
+              const remaining = until - Date.now();
+              if (remaining <= 0) {
+                if (paused(reply)) break;
+                return failure('Timed out. Observe again.');
+              }
+              await sleep(Math.min(300, remaining), undefined, { signal });
             } while (available());
           } else if (call.name === 'cuppet_desktop_act') {
             const { snapshotId, ref, ...input } = args;
-            if (!schema.properties.action.enum.includes(input.action)) return failure();
             reply = await send({ op: 'act', snapshotId, ref, input });
+            if (paused(reply) && available()) {
+              // Only a pre-dispatch refusal is recoverable here. Refresh the
+              // controls once, never the action, old coordinates or pixels.
+              pause = reply;
+              if (reply.pause === 'input') await sleep(350, undefined, { signal });
+              reply = await send({ op: 'observe' });
+            }
           } else {
             reply = await send({ op: 'observe', screenshot: args.screenshot === true });
           }
-          if (!reply?.ok || !available()) return failure(reply?.error || 'Desktop use stopped. Do not repeat the action.');
-          const { image, ...state } = reply.result;
-          const output = JSON.stringify(state);
+          if (!available() || (!reply?.ok && !paused(reply)))
+            return failure(reply?.error || 'Desktop use stopped. Do not repeat the action.');
+          const { image, ...state } = reply.ok ? reply.result : {};
+          // Put the pause and dispatch status before large accessibility trees.
+          const output = JSON.stringify({ ...recoveryState(reply, pause, mode), ...state });
           return {
             success: true,
             paths: [],

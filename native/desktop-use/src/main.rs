@@ -20,9 +20,11 @@ type Result<T> = std::result::Result<T, &'static str>;
 const LOST: &str = "Window closed, changed, or no longer accessible";
 const DENIED: &str = "Desktop action denied";
 const STALE: &str = "Stale snapshot. Observe again";
+const WINDOW_PENDING: &str =
+    "Window still shared. Waiting for the selected window to settle or be restored. Observe again";
 const UNFOCUSED: &str = "Window still shared. No input sent. Observe again. Foreground actions need the selected window in front. Wait for the user or use focus when they are idle";
 const INTERRUPTED: &str = "Window still shared. User input interrupted control before dispatch. Wait for the user to finish, then observe again before acting";
-const NO_FRAME: &str = "Window still shared. Screenshot unavailable. Observe without a screenshot or bring the window into view and observe again";
+const NO_FRAME: &str = "Window still shared. Use the accessible controls for now. Observe again for a fresh screenshot before any pointer action";
 const UNCERTAIN: &str = "Action outcome uncertain. Do not repeat. Hand back to the user";
 const LIMIT: usize = 256;
 
@@ -328,7 +330,10 @@ impl<W: Window> Session<W> {
         Ok(result)
     }
     fn act(&mut self, snapshot: u64, reference: Option<usize>, action: Action) -> Result<Value> {
-        self.check()?;
+        if let Err(error) = self.check() {
+            self.previous = None;
+            return Err(error);
+        }
         if self.mode == Mode::Observe {
             return Err(DENIED);
         }
@@ -346,7 +351,9 @@ impl<W: Window> Session<W> {
         if now.protected {
             return Err("Sensitive control detected. Hand back to the user");
         }
-        if before.bounds != now.bounds || before.nodes() != now.nodes() {
+        // Focus targets the retained window itself. A background app can
+        // animate or rebuild its controls while the user switches windows.
+        if !focusing && (before.bounds != now.bounds || before.nodes() != now.nodes()) {
             return Err(STALE);
         }
         let b = now.bounds;
@@ -380,7 +387,7 @@ impl<W: Window> Session<W> {
             if reference.is_some() || self.mode != Mode::Foreground {
                 return Err(DENIED);
             }
-            if let Some(previous) = frame.as_ref() {
+            if let Some(previous) = frame.as_ref().filter(|_| !focusing) {
                 if self.target.capture(b)? != *previous {
                     return Err(STALE);
                 }
@@ -393,7 +400,7 @@ impl<W: Window> Session<W> {
         if let Err(error) = self.target.perform(element, &action, b, self.mode) {
             // Backends only report these before dispatch. A partial sequence
             // must never be retried, even if focus returns.
-            if matches!(error, INTERRUPTED | UNFOCUSED) {
+            if matches!(error, INTERRUPTED | UNFOCUSED | STALE | WINDOW_PENDING) {
                 self.uncertain = false;
                 return Err(error);
             }
@@ -401,22 +408,37 @@ impl<W: Window> Session<W> {
         }
         std::thread::sleep(Duration::from_millis(130));
         let interrupted = self.target.check_control(self.mode, focusing).is_err();
-        let mut after = self.observe(image).map_err(|_| UNCERTAIN)?;
+        // Focus has no application-side input to replay. Losing the race
+        // to a user switching apps again must not poison the next snapshot.
+        if focusing {
+            self.uncertain = false;
+        }
+        let mut after = self
+            .observe(image)
+            .map_err(|e| if focusing { e } else { UNCERTAIN })?;
+        if focusing && (interrupted || after["focused"] != true) {
+            after["status"] = json!("paused");
+            after["outcome"] = json!("Focus interrupted. Window still shared");
+            after["nextStep"] =
+                json!("Wait for the user to finish, then observe again before acting");
+            return Ok(after);
+        }
         let changed = self.previous.as_ref().is_some_and(|(t, new_frame)| {
             before.nodes() != t.nodes()
                 || before.bounds != t.bounds
                 || (new_frame.is_some() && frame != *new_frame)
         });
-        let verified = !interrupted
-            && match &action {
-                Action::SetValue { text } => self
-                    .previous
-                    .as_ref()
-                    .and_then(|(t, _)| t.entries.iter().find(|(_, e)| W::same(e, element.unwrap())))
-                    .is_some_and(|(n, _)| n.value == *text),
-                Action::Focus {} => after["focused"] == true,
-                _ => changed,
-            };
+        let verified = match &action {
+            // The requested value on the same retained element is
+            // independently verifiable even if another window took focus.
+            Action::SetValue { text } => self
+                .previous
+                .as_ref()
+                .and_then(|(t, _)| t.entries.iter().find(|(_, e)| W::same(e, element.unwrap())))
+                .is_some_and(|(n, _)| n.value == *text),
+            Action::Focus {} => after["focused"] == true,
+            _ => !interrupted && changed,
+        };
         after["outcome"] = json!(if verified {
             "Observed UI change. Verify the intended effect before continuing"
         } else {
@@ -520,8 +542,15 @@ fn response(result: Result<Value>) -> Value {
     match result {
         Ok(value) => json!({"ok":true,"result":value}),
         Err(error) => {
-            let fatal = !matches!(error, STALE | UNFOCUSED | INTERRUPTED | NO_FRAME);
-            json!({"ok":false,"error":error,"fatal":fatal})
+            let reason = match error {
+                STALE => "stale",
+                UNFOCUSED => "focus",
+                INTERRUPTED => "input",
+                NO_FRAME => "frame",
+                WINDOW_PENDING => "window",
+                _ => return json!({"ok":false,"error":error,"fatal":true}),
+            };
+            json!({"ok":false,"error":error,"fatal":false,"pause":reason})
         }
     }
 }

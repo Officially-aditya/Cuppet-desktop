@@ -53,10 +53,23 @@ function run() {
   let switched = false;
   const deadline = Date.now() + 300000;
   while (!has('quit') && Date.now() < deadline) {
+    if (has('hide') && !has('hidden')) {
+      $.NSApplication.sharedApplication.hide(null);
+      signal('hidden');
+    }
+    if (has('unhide') && !has('unhidden')) {
+      $.NSApplication.sharedApplication.unhide(null);
+      other.makeKeyAndOrderFront(null);
+      signal('unhidden');
+    }
     if (!switched && has('switch')) {
       other.makeKeyAndOrderFront(null);
       switched = true;
       signal('switched');
+    }
+    if (has('agent-switch') && !has('agent-switched')) {
+      other.makeKeyAndOrderFront(null);
+      signal('agent-switched');
     }
     if (has('check-toggle') && !has('checked')) {
       signal('values-' + selectedToggle.state + '-' + otherToggle.state);

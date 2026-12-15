@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { DesktopController, DesktopPipe } from '../src/main/desktop-use-controller.mjs';
+import { DesktopHost } from '../src/runtime/desktop-use.mjs';
 
 assert.equal(process.platform, 'darwin', 'Requires a graphical macOS session');
 const pickerOnly = process.argv.includes('--picker-only');
@@ -109,8 +110,13 @@ async function capture(snapshotId, resized = false) {
     throw new Error('Helper exited during capture: ' + (signal || code));
   }
   assert.ok(reply.ok, reply.error);
-  const { image, width, height, nodes } = reply.result;
   assert.equal(reply.result.snapshotId, snapshotId);
+  assertFrame(reply.result, resized);
+  timings.push(performance.now() - startTime);
+}
+
+function assertFrame({ image, width, height, nodes, screenshotError }, resized = false) {
+  assert.ok(image, screenshotError);
   assert.ok(nodes.some((n) => n.label === title));
   assert.equal(width, resized ? 420 : 320);
   const png = nativeImage.createFromBuffer(Buffer.from(image, 'base64'));
@@ -125,7 +131,6 @@ async function capture(snapshotId, resized = false) {
       'Wrong window or stale frame: RGB ' + [red, green, blue],
     );
   }
-  timings.push(performance.now() - startTime);
 }
 
 async function finished() {
@@ -153,9 +158,78 @@ async function checkPicker(visible) {
     assert.ok(snapshot.ok, snapshot.error);
     assert.ok(snapshot.result.nodes.some(node => node.label === title));
     assert.equal(snapshot.result.image, undefined);
+    if (pickerOnly) {
+      signal('minimize');
+      await checkPicker(false);
+      const paused = await pipe.request({ op: 'observe' });
+      assert.equal(paused.fatal, false);
+      assert.equal(paused.pause, 'window');
+      assert.equal(paused.result, undefined);
+      signal('restore');
+      const restored = await pipe.request({ op: 'observe' });
+      assert.ok(restored.ok, restored.error);
+      assert.equal(restored.result.snapshotId, 2);
+      assert.ok(restored.result.nodes.some(node => node.label === title));
+    }
   } finally {
     pipe.close();
   }
+}
+
+// Exercise the same agent -> runtime -> controller -> helper round trip as
+// an ordinary chat. Simulate approval only for our randomly identified window.
+async function checkAgentRecovery(original) {
+  const host = new DesktopHost(event => void desktop.handle(event));
+  const turn = host.offer({
+    sessionId, providerID: provider.providerID, signal: new AbortController().signal, allowed: () => true,
+  });
+  let approvals = 0, prompts = 0;
+  const desktop = new DesktopController({
+    root, provider: () => provider, notify() {},
+    shortcut: { register: () => true, unregister() {} },
+    indicator: async () => ({ activity() {}, close() {} }),
+    confirm: async ({ detail }) => {
+      if (++prompts > 2 || !detail.startsWith('FrameCheck · ' + bundleId + ' · ') || !detail.includes(' · ' + title + '\n')) return false;
+      if (!detail.startsWith(original + '\n')) return 'next';
+      approvals++;
+      return true;
+    },
+    request: async (method, params) => {
+      if (method === 'session.mode.get') return { mode: 'build' };
+      if (method === 'desktop.respond') return host.respond(params);
+      if (method === 'desktop.stop') return host.stop(params.token);
+      assert.fail(method);
+    },
+  });
+  desktop.enable(true);
+  const call = async (op, args) => {
+    const result = await turn.execute({ name: 'cuppet_desktop_' + op, arguments: JSON.stringify(args) });
+    assert.ok(result.success, result.output);
+    return op === 'request_access' ? null : JSON.parse(result.output);
+  };
+  try {
+    await call('request_access', { app: 'FrameCheck', mode: 'foreground', screenshots: !focusOnly });
+    const before = await call('observe', { screenshot: !focusOnly });
+    assert.equal(before.focused, true);
+    signal('agent-switch');
+    await waitForFixture('agent-switched');
+    const paused = await call('act', {
+      snapshotId: before.snapshotId, action: 'press', ref: before.nodes.find(n => n.label === 'Test toggle').ref,
+    });
+    assert.equal(paused.status, 'paused');
+    assert.equal(paused.actionSent, false);
+    assert.equal(paused.focused, false);
+    assert.equal(paused.nodes.find(n => n.label === 'Test toggle').value, '0');
+    const focused = await call('act', { snapshotId: paused.snapshotId, action: 'focus' });
+    assert.equal(focused.focused, true);
+    assert.equal(focused.nodes.find(n => n.label === 'Test toggle').value, '0');
+    assert.equal(approvals, 1);
+    assert.equal(desktop.state().activity.appName, 'FrameCheck');
+  } finally {
+    turn.close();
+    desktop.stop();
+  }
+  console.log('Verified agent recovery with fresh controls, no repeated action and one approval.');
 }
 
 // The fixture switches between two own, identically titled windows. Never
@@ -189,14 +263,29 @@ async function checkFocusRecovery(mode) {
       // The fixture returned focus to the decoy after checking the first press.
       assert.equal(initial.focused, false);
       assert.equal(initial.nodes.find(n => n.label === 'Test toggle')?.value, '1');
-      const reset = await pipe.request(toggle(initial));
+      // Changing the key window within a single app leaves both on screen.
+      // Also take the entire fixture off screen while retaining the same grant.
+      signal('hide');
+      await waitForFixture('hidden');
+      await sleep(500);
+      const hidden = await read();
+      assert.equal(hidden.focused, false);
+      if (!focusOnly) assertFrame(hidden);
+      const reset = await pipe.request(toggle(hidden));
       assert.ok(reset.ok, reset.error);
       assert.match(reset.result.outcome, /Observed UI change/);
+      assert.equal(reset.result.focused, false);
+      signal('unhide');
+      await waitForFixture('unhidden');
+      await sleep(500);
+      const restored = await read();
+      if (!focusOnly) assertFrame(restored);
+      assert.equal(restored.nodes.find(n => n.label === 'Test toggle')?.value, '0');
       signal('check-background');
       await waitForFixture('checked-background');
       assert.ok(existsSync(join(dir, 'background-values-0-0')), 'Background press must only reset the selected checkbox');
-      console.log('Verified background control of the original inactive window while its twin was in front.');
-      return;
+      console.log('Verified background observation and isolated control across hiding and restoring the entire app.');
+      return windows[index];
     }
     assert.equal(initial.focused, true);
     signal('switch');
@@ -246,15 +335,12 @@ async function stress() {
   await checkPicker(true);
   console.log('Verified scoped lookup before launch, two matching windows and one read-only observation.');
   if (pickerOnly) {
-    signal('minimize');
-    await checkPicker(false);
-    signal('restore');
-    await checkPicker(true);
-    console.log('Verified exclusion and rediscovery as the fixture toggled AXMinimized.');
+    console.log('Verified picker exclusion, pause and recovery in the original session as the fixture toggled AXMinimized.');
     return;
   }
   await checkFocusRecovery('foreground');
-  await checkFocusRecovery('background');
+  const original = await checkFocusRecovery('background');
+  await checkAgentRecovery(original);
   if (focusOnly) return;
   for (let i = 0; i < 10; i++) {
     await start();

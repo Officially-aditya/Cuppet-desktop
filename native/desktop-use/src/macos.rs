@@ -302,7 +302,9 @@ impl Target {
         }
         let role = e.label("AXRole");
         if role.is_empty() {
-            return Err(LOST);
+            // A disappearing descendant during a tab/focus change invalidates
+            // this tree, not the retained window. Never return a partial tree.
+            return Err(WINDOW_PENDING);
         }
         if sensitive(&e.label("AXSubrole")) || matches!(role.as_str(), "AXSheet" | "AXDialog") {
             t.protected = true;
@@ -377,7 +379,13 @@ impl Target {
     }
     fn mouse(&self, b: Bounds, x: u32, y: u32, kind: u32, count: i64) -> Result<()> {
         unsafe {
-            self.guard()?;
+            self.guard().map_err(|e| {
+                if kind == 1 && count == 1 {
+                    e
+                } else {
+                    UNCERTAIN
+                }
+            })?;
             let p = Point {
                 x: b.x as f64 + x as f64,
                 y: b.y as f64 + y as f64,
@@ -543,17 +551,29 @@ impl Window for Target {
         if !unsafe { AXIsProcessTrusted() }
             || self.app.isTerminated()
             || protected_title(&self.window.label("AXTitle"))
-            || !self
-                .ax
-                .windows(self.app.processIdentifier())
-                .iter()
-                .any(|w| self.window.same(w))
-            || self
-                .window
-                .attr("AXMinimized")
-                .is_some_and(|m| unsafe { m.0 == kCFBooleanTrue })
         {
             return Err(LOST);
+        }
+        let pid = self.app.processIdentifier();
+        if !self.ax.windows(pid).iter().any(|w| self.window.same(w)) {
+            // AXWindows can omit a window during the switch between Spaces.
+            // Do not read or act until this exact handle reappears. A closed
+            // or invalidated AX window can no longer report its role.
+            let mut owner = 0;
+            if unsafe { AXUIElementGetPid(self.window.0, &mut owner) } != 0
+                || owner != pid
+                || self.window.label("AXRole") != "AXWindow"
+            {
+                return Err(LOST);
+            }
+            return Err(WINDOW_PENDING);
+        }
+        if self
+            .window
+            .attr("AXMinimized")
+            .is_some_and(|m| unsafe { m.0 == kCFBooleanTrue })
+        {
+            return Err(WINDOW_PENDING);
         }
         Ok(())
     }
@@ -567,18 +587,18 @@ impl Window for Target {
         Ok(self.inputs != inputs())
     }
     fn read(&self) -> Result<Tree<Handle>> {
-        let mut t = Tree::new(self.window.bounds()?);
+        let mut t = Tree::new(self.window.bounds().map_err(|_| WINDOW_PENDING)?);
         Self::walk(&mut t, self.window.clone(), 0)?;
         Ok(t)
     }
     fn perform(&self, e: Option<&Handle>, a: &Action, b: Bounds, mode: Mode) -> Result<()> {
         self.guard()?;
-        if self.window.bounds()? != b {
-            return Err(LOST);
+        if self.window.bounds().map_err(|_| WINDOW_PENDING)? != b {
+            return Err(STALE);
         }
         if let Some(e) = e {
             if !e.belongs_to(&self.window) {
-                return Err(LOST);
+                return Err(STALE);
             }
             self.check_control(mode, false)?;
             return match a {
@@ -657,7 +677,7 @@ impl Window for Target {
             let (tx, rx) = mpsc::channel();
             let block = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
                 let Some(content) = content.as_ref() else {
-                    let _ = tx.send(Err("macOS could not list shareable windows"));
+                    let _ = tx.send(Err(NO_FRAME));
                     return;
                 };
                 let found = content.windows().iter().find(|w| {
@@ -697,7 +717,7 @@ impl Window for Target {
                             || CGImage::height(img) != b.h as usize
                             || CGImage::bits_per_pixel(img) != 32
                         {
-                            return Err(LOST);
+                            return Err(NO_FRAME);
                         }
                         let provider = CGImage::data_provider(img).ok_or(LOST)?;
                         let data = CGDataProvider::data(Some(&provider)).ok_or(LOST)?;
@@ -711,13 +731,17 @@ impl Window for Target {
                     Some(&done),
                 );
             });
-            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true,true,&block);
-            let image = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| LOST)?;
-            if !CGPreflightScreenCaptureAccess()
-                || self.window.window_id()? != id
-                || self.window.bounds()? != b
-            {
+            // The on-screen-only inventory drops hidden and inactive apps.
+            // Still filter to the exact retained window ID and owning PID.
+            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true,false,&block);
+            let image = rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or(Err(NO_FRAME));
+            if !CGPreflightScreenCaptureAccess() || self.window.window_id()? != id {
                 return Err(LOST);
+            }
+            if self.window.bounds().map_err(|_| WINDOW_PENDING)? != b {
+                return Err(STALE);
             }
             image
         }
