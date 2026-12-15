@@ -21,6 +21,9 @@ impl Window for Fake {
     fn title(&self) -> String {
         "Safari · Cuppet demo (40, 40) · com.apple.Safari".into()
     }
+    fn app_name(&self) -> String {
+        "Sa\nfa\u{202e}ri".into()
+    }
     fn read(&self) -> Result<Tree<bool>> {
         let mut t = Tree::new(Bounds {
             x: -50,
@@ -94,12 +97,14 @@ fn session(mode: Mode, screenshots: bool) -> Session<Fake> {
         })
         .is_err());
     let other = e.choices[0].calls.clone();
-    e.run(Request::Grant {
-        index: 1,
-        mode,
-        screenshots,
-    })
-    .unwrap();
+    let grant = e
+        .run(Request::Grant {
+            index: 1,
+            mode,
+            screenshots,
+        })
+        .unwrap();
+    assert_eq!(grant, json!({"ready":true, "appName":"Safari"}));
     assert!(e.run(Request::List {}).is_err());
     assert!(e
         .run(Request::Grant {

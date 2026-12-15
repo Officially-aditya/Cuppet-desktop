@@ -368,6 +368,9 @@ impl super::Window for Target {
     fn title(&self) -> String {
         self.title.clone()
     }
+    fn app_name(&self) -> String {
+        self.app.name()
+    }
     fn same(a: &Object, b: &Object) -> bool {
         a.0 == b.0
     }

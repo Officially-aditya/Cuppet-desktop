@@ -69,9 +69,30 @@ export function DesktopSettings() {
   );
 }
 
-type Props = { draft: string; select: (value?: DesktopChoice) => void; disabled: boolean };
-export function DesktopPicker({ draft, select, disabled }: Props) {
+export function useDesktopStatus() {
   const [state, setState] = useState<DesktopStatus>();
+  useEffect(() => {
+    const api = window.cuppet.desktop;
+    if (!api) return;
+    // A late initial snapshot must never overwrite a newer event (especially Stop).
+    let acceptInitial = true;
+    const unsubscribe = api.onState((s) => {
+      acceptInitial = false;
+      setState(s);
+    });
+    void api.state().then(s => {
+      if (acceptInitial) setState(s);
+    }).catch(() => {});
+    return () => {
+      acceptInitial = false;
+      unsubscribe();
+    };
+  }, []);
+  return state;
+}
+
+type Props = { state?: DesktopStatus; draft: string; select: (value?: DesktopChoice) => void; disabled: boolean };
+export function DesktopPicker({ state, draft, select, disabled }: Props) {
   const modal = useRef<HTMLDialogElement>(null);
   const [list, setList] = useState<Awaited<ReturnType<typeof window.cuppet.desktop.list>>>();
   const [index, setIndex] = useState(-1);
@@ -79,24 +100,8 @@ export function DesktopPicker({ draft, select, disabled }: Props) {
   const [screenshots, setScreenshots] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
-    const api = window.cuppet.desktop;
-    if (!api) return;
-    let active = true;
-    void api
-      .state()
-      .then((s) => {
-        if (active) setState(s);
-      })
-      .catch(() => {});
-    const unsubscribe = api.onState((s) => {
-      setState(s);
-      if (!s.enabled || s.sharing) select();
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, [select]);
+    if (!state?.enabled || state.sharing) select();
+  }, [state, select]);
   // A mention only offers the picker. It never chooses a target or grants access.
   const browser = !disabled && /\b(Safari|Firefox|Chrome|Microsoft Edge|Brave Browser)\b/i.exec(draft)?.[0];
   const [picking, setPicking] = useState(false);

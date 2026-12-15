@@ -9,6 +9,8 @@ Cuppet can share one local window with a tool-calling provider for one Build mes
 3. Describe the check, for example “Read the test counter, increment it once and report the new value.” Send the message. Read the local dialog, including the provider, access mode and selected window. Cancel is the default.
 4. Watch the floating indicator. Use **Stop**, **⌘ Shift Esc** on macOS or **Ctrl Alt Shift S** elsewhere to stop sharing. Pause in the composer cancels the whole turn. A desktop stop revokes access while allowing the model to finish its reply. Changes already made by a desktop app remain in place.
 
+When Cuppet first uses the window, the chat shows **Computer use · Using Finder**, for example. Observe-only access shows **Viewing Finder**. The row stays visible between calls until sharing ends. It shows only the app name (or “the shared window” if unavailable) and is never saved to chat history. It requires no screenshots.
+
 The picker expires after two minutes. Access ends on completion, cancellation, desktop or runtime shutdown, renderer reload, a reported screen lock or sleep, or ten minutes. The helper limits each grant to 500 snapshots including post-action observations. Cuppet refuses to start when the emergency shortcut cannot be registered.
 
 | Mode | Available actions |

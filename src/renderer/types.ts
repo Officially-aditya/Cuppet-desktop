@@ -478,5 +478,14 @@ declare global { interface Window { cuppet: CuppetApi } }
 
 export {};
 
-export type DesktopStatus = { ready: boolean; enabled: boolean; sharing: string; accessibility?: boolean; screen?: boolean; images: boolean };
+export type DesktopActivity = { sessionId: string; appName: string; observeOnly: boolean };
+export type DesktopStatus = {
+  ready: boolean;
+  enabled: boolean;
+  sharing: string;
+  activity: DesktopActivity | null;
+  accessibility?: boolean;
+  screen?: boolean;
+  images: boolean;
+};
 export type DesktopChoice = { selection: string; index: number; mode: string; screenshots: boolean; label: string };

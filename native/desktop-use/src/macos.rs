@@ -462,6 +462,12 @@ impl Window for Target {
     fn title(&self) -> String {
         self.title.clone()
     }
+    fn app_name(&self) -> String {
+        self.app
+            .localizedName()
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    }
     fn same(a: &Handle, b: &Handle) -> bool {
         a.same(b)
     }

@@ -51,7 +51,7 @@ function fixture(t, overrides = {}) {
       async request(value) {
         requests.push(value);
         if (value.op === 'list') return { ok: true, result: { windows: ['A', 'B'] } };
-        if (value.op === 'grant') return { ok: true, result: { ready: true } };
+        if (value.op === 'grant') return { ok: true, result: { ready: true, appName: 'File Manager' } };
         return { ok: true, result: { nodes: [{ label: marker, value: 'ready' }], snapshotId: 1, image: 'QUJD' } };
       },
     }),
@@ -112,6 +112,29 @@ test('local picker is off by default, single-use and tied to the displayed provi
   assert.equal(f.controller.state().sharing, '');
   assert.equal((await session.execute(call('observe'))).success, false);
   assert.equal(f.requests.length, 3);
+});
+
+test('computer use reports one local app status from first request until sharing ends', async t => {
+  for (const mode of ['observe', 'foreground', 'background']) {
+    const updates = [];
+    const f = fixture(t, { notify: state => updates.push(state.activity) });
+    const session = await f.send(mode);
+    assert.ok(updates.every(activity => !activity), 'selecting or granting a window is not tool use');
+    const active = { sessionId: 's1', appName: 'File Manager', observeOnly: mode === 'observe' };
+    const observing = session.execute(call('observe', { screenshot: true }));
+    assert.deepEqual(updates.at(-1), active);
+    assert.equal((await observing).success, true);
+    await session.execute(call('wait', { contains: 'ready' }));
+    if (mode !== 'observe') await session.execute(call('act', { snapshotId: 1, action: 'set_value', ref: 1, text: marker }));
+    assert.deepEqual(updates.filter(Boolean), [active]);
+    f.controller.stopSession('unrelated');
+    assert.deepEqual(f.controller.state().activity, active);
+    if (mode === 'foreground') f.stop();
+    else if (mode === 'background') f.signal.abort();
+    else session.close();
+    assert.equal(updates.at(-1), null);
+    assert.equal(f.controller.state().activity, null);
+  }
 });
 
 test('consent cancellation, Plan mode, expired picker and unavailable emergency stop fail closed', async (t) => {
@@ -337,11 +360,13 @@ test('Stop during a screenshot disposes the pipe and ignores late pixels', async
   const desktop = await session.send();
   const result = desktop.execute(call('observe', { screenshot: true }));
   assert.deepEqual(await started.promise, { op: 'observe', screenshot: true });
+  assert.equal(session.controller.state().activity.appName, 'File Manager');
   session.stop();
   assert.equal((await result).success, false);
   capture.resolve({ ok: true, result: { nodes: [], image: marker } });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(desktop.definitions(), []);
+  assert.equal(session.controller.state().activity, null);
   assert.deepEqual(session.lifecycle, ['confirm', 'closed', 'unregister', 'indicator closed']);
   assert.equal(session.events.filter(e => e.type === 'desktop.closed').length, 1);
   assert.doesNotMatch(JSON.stringify(session.events), new RegExp(marker));
@@ -370,6 +395,7 @@ test('browser grants use the local pipe across providers and close before run.fi
     pipe.request = async req => {
       const reply = await request(req);
       if (req.op === 'list') reply.result.windows = [windowName, windowName];
+      if (req.op === 'grant') reply.result.appName = 'Safari';
       return reply;
     };
     return pipe;
@@ -381,7 +407,10 @@ test('browser grants use the local pipe across providers and close before run.fi
     browserControl: { status: () => { chromeChecks++; return { connected: true }; }, definitions: () => [browserTool('browser_observe')] },
     appBrowser: { available: () => true, definitions: () => [browserTool('cuppet_browser_snapshot')] },
     emit(event) {
-      if (event.type === 'run.finished') finished.resolve({ status: event.status, sharing: f.controller.state().sharing });
+      if (event.type === 'run.finished') {
+        const { sharing, activity } = f.controller.state();
+        finished.resolve({ status: event.status, sharing, activity });
+      }
     },
     providerFactory: () => ({
       async stream(messages, hooks) {
@@ -391,7 +420,8 @@ test('browser grants use the local pipe across providers and close before run.fi
           started.resolve({ names });
         } else {
           const result = await hooks.executeTool(call('observe', { screenshot: true }));
-          started.resolve({ names, result, sharing: f.controller.state().sharing });
+          const { sharing, activity } = f.controller.state();
+          started.resolve({ names, result, sharing, activity });
           if (scenario === 'error') throw new Error('Test provider failure');
           if (scenario === 'stopped') {
             await new Promise(resolve => hooks.signal.addEventListener('abort', resolve, { once: true }));
@@ -418,8 +448,9 @@ test('browser grants use the local pipe across providers and close before run.fi
     const { selection } = await f.controller.list();
     await f.controller.send({ sessionId, text: 'Inspect Safari', provider: { providerID } },
       { selection, index: 1, mode: 'observe', screenshots: true });
-    const { names, result, sharing } = await started.promise;
+    const { names, result, sharing, activity } = await started.promise;
     assert.equal(sharing, windowName);
+    assert.deepEqual(activity, { sessionId, appName: 'Safari', observeOnly: true });
     assert.equal(result.contentItems[1].imageUrl, 'data:image/png;base64,QUJD');
     assert.ok(names.includes('cuppet_desktop_observe'));
     assert.ok(!names.some(name => /^(cuppet_browser_|browser_|cuppet_desktop_act)/.test(name)));
@@ -429,7 +460,7 @@ test('browser grants use the local pipe across providers and close before run.fi
       await assert.rejects(runtime.handle('session.steer', { sessionId, text: 'Different task' }), /Stop desktop use/);
       await runtime.handle('session.stop', { sessionId });
     }
-    assert.deepEqual(await finished.promise, { status: expected, sharing: '' });
+    assert.deepEqual(await finished.promise, { status: expected, sharing: '', activity: null });
     assert.deepEqual(f.lifecycle.splice(0), ['confirm', 'closed', 'unregister', 'indicator closed']);
   }
   assert.equal(chromeChecks, 0);
@@ -441,6 +472,6 @@ test('browser grants use the local pipe across providers and close before run.fi
   assert.ok(names.includes('cuppet_browser_snapshot'));
   assert.ok(names.includes('browser_observe'));
   assert.ok(!names.some(name => name.startsWith('cuppet_desktop_')));
-  assert.deepEqual(await finished.promise, { status: 'complete', sharing: '' });
+  assert.deepEqual(await finished.promise, { status: 'complete', sharing: '', activity: null });
   assert.equal(f.events.filter(event => event.type === 'desktop.closed').length, 4);
 });

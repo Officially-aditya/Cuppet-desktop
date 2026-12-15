@@ -187,6 +187,38 @@ impl Window for Target {
     fn title(&self) -> String {
         self.title.clone()
     }
+    fn app_name(&self) -> String {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // UIA's CurrentName is the window title. Only expose the executable stem.
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, self.pid)
+            else {
+                return String::new();
+            };
+            let result = QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(path.as_mut_ptr()),
+                &mut len,
+            );
+            let _ = CloseHandle(process);
+            if result.is_err() {
+                return String::new();
+            }
+        }
+        std::path::Path::new(&String::from_utf16_lossy(&path[..len as usize]))
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
     fn same(a: &Element, b: &Element) -> bool {
         unsafe {
             let Ok(uia) =

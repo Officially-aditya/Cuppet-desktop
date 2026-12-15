@@ -114,6 +114,20 @@ test('live work disclosures hide reasoning and tools but expose failures', () =>
   assert.doesNotMatch(html, /Hidden detailed thought|thread-tool-row/);
 });
 
+test('live computer use is visible only in the owning chat and escapes the native app name', () => {
+  const desktopActivity = { sessionId: 's1', appName: 'File Manager', observeOnly: false };
+  const props = { session: { id: 's1', messages: [message('a1', 'assistant', '', 'streaming')] }, running: true, desktopActivity };
+  const live = render(props);
+  assert.match(live, /role="status"[^>]*>.*Computer use.*Using File Manager/);
+  assert.equal((live.match(/Computer use/g) ?? []).length, 1);
+  assert.match(render({ ...props, desktopActivity: { ...desktopActivity, observeOnly: true, appName: '<Safari>' } }), /Viewing &lt;Safari&gt;/);
+  assert.match(render({ ...props, desktopActivity: { ...desktopActivity, appName: '' } }), /Using the shared window/);
+  assert.match(render({ ...props, session: { id: 's1', messages: [] } }), /Using File Manager/);
+  for (const change of [{ running: false }, { desktopActivity: null }, { session: { id: 's2', messages: [] } }, { session: null }]) {
+    assert.doesNotMatch(render({ ...props, ...change }), /Computer use|File Manager/);
+  }
+});
+
 test('a response waiting for its first event shows the live elapsed indicator', () => {
   const html = render({ running: true, session: { id: 's1', messages: [message('a1', 'assistant', '', 'streaming')] } });
   assert.ok(html.includes(workWords('a1').active + ' for '));

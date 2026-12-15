@@ -228,6 +228,8 @@ trait Window: Sized {
     type Element;
     fn list() -> Result<Vec<Self>>;
     fn title(&self) -> String;
+    // The picker title can include private document names and tab titles.
+    fn app_name(&self) -> String;
     fn read(&self) -> Result<Tree<Self::Element>>;
     fn same(a: &Self::Element, b: &Self::Element) -> bool;
     fn perform(
@@ -405,6 +407,7 @@ impl<W: Window> Engine<W> {
                 let mut target = self.choices.swap_remove(index);
                 self.choices.clear();
                 target.begin(mode)?;
+                let app_name = clean(&target.app_name());
                 self.session = Some(Session {
                     target,
                     mode,
@@ -414,7 +417,7 @@ impl<W: Window> Engine<W> {
                     previous: None,
                     uncertain: false,
                 });
-                Ok(json!({"ready":true}))
+                Ok(json!({"ready":true, "appName":app_name}))
             }
             _ => Err(DENIED),
         }

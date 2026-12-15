@@ -1,6 +1,6 @@
 import { memo, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Ref } from 'react';
-import type { Project, Session } from '../types';
+import type { DesktopActivity, Project, Session } from '../types';
 import { refreshClientSession, type PendingUserMessage } from './client-session-state';
 import type { ActivityEntry } from './ChatPane';
 import { CopyIcon, CheckIcon } from './DiffViewerModal';
@@ -35,6 +35,7 @@ type Props = {
   loading?: boolean;
   project: Project | null;
   running: boolean;
+  desktopActivity?: DesktopActivity | null;
   transcript: TranscriptState;
   pending?: readonly PendingUserMessage[];
   onInspectDiff: (files: DiffFile[], rawDiff?: string) => void;
@@ -45,7 +46,8 @@ type Props = {
   onConfigureProvider?: () => void;
 };
 
-export function ChatTranscript({ ref, session, loading = false, project, running, transcript, pending = EMPTY_PENDING, onInspectDiff, onOpenLightbox, onContinue, onOpenFolder, onCloneRepository, onConfigureProvider }: Props) {
+export function ChatTranscript({ ref, session, loading = false, project, running, desktopActivity, transcript, pending = EMPTY_PENDING, onInspectDiff, onOpenLightbox, onContinue, onOpenFolder, onCloneRepository, onConfigureProvider }: Props) {
+  const computerUse = running && desktopActivity?.sessionId === session?.id ? desktopActivity : null;
   const messagesRef = useRef<HTMLDivElement>(null);
   const followerRef = useRef<ScrollFollower | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -86,7 +88,7 @@ export function ChatTranscript({ ref, session, loading = false, project, running
 
   useEffect(() => {
     followerRef.current?.schedule();
-  }, [session?.messages, transcript, running, pending]);
+  }, [session?.messages, transcript, running, pending, computerUse]);
 
   useImperativeHandle(ref, () => ({
     followLatest() { followerRef.current?.followLatest(); },
@@ -148,11 +150,10 @@ export function ChatTranscript({ ref, session, loading = false, project, running
         ))}
         {runningAssistant && (
           <MessageView key={runningAssistant.id} message={{ ...runningAssistant, content: runningPreview || runningState?.content || runningAssistant.content }}
-            items={runningTrace} compaction={runningState?.compaction} live onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox} projectId={project?.id ?? session?.projectId ?? null} />
+            items={runningTrace} compaction={runningState?.compaction} live computerUse={computerUse} onInspectDiff={onInspectDiff} onOpenLightbox={onOpenLightbox} projectId={project?.id ?? session?.projectId ?? null} />
         )}
-        {running && !runningAssistant && <div className="message-run-status" key={lastMessage?.id ?? session?.id}>
-          <WorkDuration id={lastMessage?.id ?? session?.id ?? 'pending'} active startedAt={Number(lastMessage?.createdAt) || undefined} />
-        </div>}
+        {running && !runningAssistant && <RunStatus key={lastMessage?.id ?? session?.id} computerUse={computerUse}
+          id={lastMessage?.id ?? session?.id ?? 'pending'} startedAt={Number(lastMessage?.createdAt) || undefined} />}
         {pending.map((item) => (
           <MessageView key={item.id} message={{ ...item, role: 'user', status: 'complete' }}
             pendingLabel={item.kind === 'steer' ? 'Adding to the current turn…' : 'Sending…'}
@@ -210,6 +211,7 @@ function MessageView({
   items,
   compaction,
   live = false,
+  computerUse,
   pendingLabel,
   onInspectDiff,
   onOpenLightbox,
@@ -222,6 +224,7 @@ function MessageView({
   items?: TraceItem[];
   compaction?: ContextCompaction;
   live?: boolean;
+  computerUse?: DesktopActivity | null;
   pendingLabel?: string;
   onInspectDiff?: (files: DiffFile[], rawDiff?: string) => void;
   onOpenLightbox?: (image: { src: string; name?: string }) => void;
@@ -380,7 +383,7 @@ function MessageView({
           )}
         </div>
       )}
-      {live && <div className="message-run-status"><WorkDuration id={message.id} active startedAt={startedAtRef.current} /></div>}
+      {live && <RunStatus id={message.id} startedAt={startedAtRef.current} computerUse={computerUse} />}
       {editedFiles.length > 0 && (
         <div
           role="button"
@@ -571,6 +574,25 @@ function MarkdownContent({ content, streaming = false, rendered: providedRendere
       {failed && !providedRendered ? <span style={{ whiteSpace: 'pre-wrap' }}>{content}</span> : null}
       {completedBlocks}
       <MarkdownTail key="tail" html={rendered.tail} />
+    </div>
+  );
+}
+
+function RunStatus({ id, startedAt, computerUse }: { id: string; startedAt?: number; computerUse?: DesktopActivity | null }) {
+  return (
+    <div className="message-run-status">
+      {computerUse && (
+        <div className="computer-use-status" role="status" aria-atomic="true">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+            <rect x="2" y="3" width="16" height="11" rx="2" />
+            <path d="M10 14v3m-4 0h8" />
+          </svg>
+          <span>Computer use</span>
+          <span aria-hidden="true">·</span>
+          <span>{(computerUse.observeOnly ? 'Viewing ' : 'Using ') + (computerUse.appName || 'the shared window')}</span>
+        </div>
+      )}
+      <WorkDuration id={id} active startedAt={startedAt} />
     </div>
   );
 }

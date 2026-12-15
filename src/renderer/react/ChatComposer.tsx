@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref, RefObject } from 'react';
-import type { Attachment, QueuedTurn, Session } from '../types';
+import type { Attachment, DesktopStatus, QueuedTurn, Session } from '../types';
 import type { ChatPaneProps, DeliveryMode } from './ChatPane';
 import type { ContextUsage } from './chat-transcript';
 import { ModelPicker } from './ModelPicker';
@@ -25,11 +25,12 @@ type Props = ChatPaneProps & {
   ref?: Ref<ChatComposerHandle>;
   paneRef?: RefObject<HTMLElement | null>;
   contextUsage?: ContextUsage;
+  desktopStatus?: DesktopStatus;
   onSubmitStart?: () => void;
   onOpenLightbox: (image: { src: string; name?: string }) => void;
 };
 
-export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSubmitStart, onOpenLightbox,
+export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, desktopStatus, onSubmitStart, onOpenLightbox,
   session, draft, loading, mode, activeMode, running, commands, queuedTurns = [], onCancelQueued, onSteerQueued,
   onSend, onStop, onModeChange, question, onAnswerQuestion, permission, onResolvePermission }: Props) {
   const composerKey = session?.id ? `session:${session.id}` : `draft:${draft?.projectId ?? 'general'}`;
@@ -498,7 +499,7 @@ export function ChatComposer({ ref, paneRef: externalPaneRef, contextUsage, onSu
                 <path d="M10 4v12M4 10h12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
               </svg>
             </button>
-            <DesktopPicker select={setDesktop} draft={desktop ? '' : value} disabled={running || Boolean(loading) || activeMode !== 'build'} />
+            <DesktopPicker state={desktopStatus} select={setDesktop} draft={desktop ? '' : value} disabled={running || Boolean(loading) || activeMode !== 'build'} />
             <ModePicker value={activeMode} onChange={(next) => void onModeChange(next)} disabled={running || loading} />
             {!online && (
               <span className="composer-connection-status" role="status" title="Check your connection. Messages may be interrupted while offline.">

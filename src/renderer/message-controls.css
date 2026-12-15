@@ -53,6 +53,30 @@
   font-size: 12px;
 }
 
+.computer-use-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+
+.computer-use-status svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.computer-use-status span:first-of-type {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.computer-use-status span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .message-trace > .message-commentary {
   margin: 8px 0;
   color: var(--text);

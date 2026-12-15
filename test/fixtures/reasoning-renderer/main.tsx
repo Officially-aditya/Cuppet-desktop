@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ChatTranscript } from '../../../src/renderer/react/ChatTranscript';
 import { ChatComposer } from '../../../src/renderer/react/ChatComposer';
+import { ChatPane } from '../../../src/renderer/react/ChatPane';
 import '../../../src/renderer/index.css';
 import { appendMarkdownText, updateMarkdownTail } from '../../../src/renderer/react/markdown-tail';
 import { renderMarkdown } from '../../../src/renderer/react/markdown';
@@ -489,9 +490,44 @@ let updateThought: (text: string, complete: boolean) => void;
       issues.push('Side panels overlap chat or leave too little room');
     }
   }
+  // Exercise the actual chat and picker subscription, including a slow initial IPC reply.
+  const initial = Promise.withResolvers();
+  let notify: (state: unknown) => void;
+  const idle = { enabled: true, ready: true, images: false, sharing: '', activity: null };
+  const live = { ...idle, sharing: 'Finder · private title', activity: { sessionId: 'owner', appName: 'Finder', observeOnly: false } };
+  Object.assign(window.cuppet, {
+    onEvent: () => noop,
+    desktop: {
+      state: () => initial.promise,
+      onState: (listener: typeof notify) => { notify = listener; return noop; },
+      stop: async () => notify(idle),
+    },
+  });
+  const showChat = (id: string) => flushSync(() => root.render(
+    <div className="app-shell react-app" style={{ width: 320 }}>
+      <ChatPane session={{ id, messages: [{ id, sessionId: id, role: 'assistant', status: 'streaming', content: '' }] } as any}
+        project={null} draft={null} mode="build" activeMode="build" running commands={[]} activity={[]}
+        onModeChange={noop} onStop={noop} onSend={async () => ({ clear: false })} />
+    </div>
+  ));
+  const status = () => document.querySelector<HTMLElement>('.computer-use-status');
+  showChat('owner');
+  flushSync(() => notify(live));
+  if (!status()?.textContent?.includes('Using Finder') || status()?.textContent?.includes('private title')) throw new Error('Missing or unsafe computer use status');
+  showChat('other');
+  if (status()) throw new Error('Computer use appeared in another chat');
+  showChat('owner');
+  flushSync(() => notify({ ...live, activity: { ...live.activity, appName: long } }));
+  const row = status()!;
+  if (row.scrollWidth > row.clientWidth || row.getBoundingClientRect().right > 320) throw new Error('Computer use overflowed narrow chat');
+  flushSync(() => document.querySelector<HTMLButtonElement>('.desktop-stop')!.click());
+  initial.resolve(live);
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (status() || document.querySelector('.desktop-stop')) throw new Error('Late state revived stopped desktop use');
+  flushSync(() => root.render(null));
   (window as any).cuppet = previous;
   if (issues.length) throw new Error('Chat overflow: ' + issues.join(', '));
-  return { boundedChatWidths: widths };
+  return { boundedChatWidths: widths, computerUse: true };
 };
 
 (window as any).exerciseScreenshots = async () => {

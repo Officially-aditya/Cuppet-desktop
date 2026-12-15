@@ -84,6 +84,7 @@ export class DesktopController {
       enabled: this.#enabled,
       ready: existsSync(this.binary),
       sharing: a?.live ? a.label : '',
+      activity: a?.activity ?? null,
       images: imageProviders.has(providerId(this.provider())),
     };
   }
@@ -181,6 +182,8 @@ export class DesktopController {
       }
       const grant = await a.pipe.request({ op: 'grant', index, mode, screenshots });
       if (!grant.ok || grant.result?.ready !== true || this.#active !== a) throw new Error(grant.error || 'Desktop use stopped.');
+      a.appName = grant.result.appName?.trim() || '';
+      a.observeOnly = mode === 'observe';
       this.notify(this.state());
       return await this.request('desktop.send', { ...params, grant: { token: a.token, mode, screenshots } });
     } catch (error) {
@@ -203,6 +206,11 @@ export class DesktopController {
     )
       return this.stop(a);
     try {
+      // Keep one live row across quick calls and wait polls, outside the tool journal.
+      if (!a.activity) {
+        a.activity = { sessionId: a.sessionId, appName: a.appName, observeOnly: a.observeOnly };
+        this.notify(this.state());
+      }
       const actions = new Map([
         ['press', 'Pressing a control'],
         ['set_value', 'Editing a field'],
