@@ -19,6 +19,10 @@ struct Fake {
     calls: std::rc::Rc<Cell<usize>>,
     frame: Cell<u8>,
     unchanged: Cell<bool>,
+    delayed_reads: Cell<usize>,
+    interrupt_on_change: bool,
+    sensitive_on_change: bool,
+    captures: Cell<usize>,
 }
 impl Window for Fake {
     type Element = bool;
@@ -39,6 +43,18 @@ impl Window for Fake {
         "Sa\nfa\u{202e}ri".into()
     }
     fn read(&self) -> Result<Tree<bool>> {
+        if self.calls.get() > 0 && self.delayed_reads.get() > 0 {
+            self.delayed_reads.set(self.delayed_reads.get() - 1);
+            if self.delayed_reads.get() == 0 {
+                self.changed.set(true);
+                if self.interrupt_on_change {
+                    self.input.set(!self.input.get());
+                }
+                if self.sensitive_on_change {
+                    self.secret.set(true);
+                }
+            }
+        }
         let mut t = Tree::new(Bounds {
             x: -50,
             y: 10,
@@ -70,7 +86,7 @@ impl Window for Fake {
         self.calls.set(self.calls.get() + 1);
         if matches!(action, Action::Focus {}) {
             self.unfocused.set(false);
-        } else if !self.unchanged.get() {
+        } else if !self.unchanged.get() && self.delayed_reads.get() == 0 {
             self.changed.set(!self.changed.get())
         }
         if self.input_on_dispatch {
@@ -100,6 +116,7 @@ impl Window for Fake {
         Ok(self.baseline != self.input.get())
     }
     fn capture(&self, _: Bounds) -> Result<String> {
+        self.captures.set(self.captures.get() + 1);
         if self.lose_access_on_capture {
             self.lost.set(true);
         }
@@ -410,14 +427,69 @@ fn modes_and_bounds() {
     }
 }
 #[test]
+fn delayed_press_returns_the_updated_controls_and_allows_the_next_step_once() {
+    let mut s = session(Mode::Background, true);
+    s.target.unfocused.set(true);
+    s.observe(true).unwrap();
+    s.target.delayed_reads.set(3);
+    let view = s.act(1, Some(1), Action::Press {}).unwrap();
+    assert_eq!(view["nodes"][0]["value"], "true");
+    assert_eq!(view["focused"], false);
+    assert_eq!(view["snapshotId"], 2);
+    assert_eq!(s.target.captures.get(), 2);
+    assert_eq!(s.target.calls.get(), 1);
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(STALE));
+    let fresh = s.observe(false).unwrap();
+    s.act(
+        fresh["snapshotId"].as_u64().unwrap(),
+        Some(1),
+        Action::SetValue {
+            text: "false".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(s.target.calls.get(), 2);
+}
+
+#[test]
+fn user_input_during_delayed_verification_cannot_unlock_control() {
+    let mut s = session(Mode::Foreground, false);
+    s.observe(false).unwrap();
+    s.target.delayed_reads.set(2);
+    s.target.interrupt_on_change = true;
+    let view = s.act(1, Some(1), Action::Press {}).unwrap();
+    assert_eq!(view["nodes"][0]["value"], "true");
+    assert_eq!(view["status"], "unconfirmed");
+    let fresh = s.observe(false).unwrap();
+    assert_eq!(fresh["status"], "unconfirmed");
+    assert_eq!(s.act(3, Some(1), Action::Press {}), Err(UNCERTAIN));
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn delayed_sensitive_controls_block_the_frame_and_any_followup_action() {
+    let mut s = session(Mode::Background, true);
+    s.observe(true).unwrap();
+    s.target.delayed_reads.set(2);
+    s.target.sensitive_on_change = true;
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(UNCERTAIN));
+    assert_eq!(s.target.captures.get(), 1);
+    assert!(s.previous.is_none());
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(UNCERTAIN));
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
 fn no_retry_after_ambiguous_outcome() {
     let mut s = session(Mode::Foreground, false);
     s.target.unchanged.set(true);
     s.observe(false).unwrap();
     let reply = s.act(1, Some(1), Action::Press {}).unwrap();
     assert!(reply["outcome"].as_str().unwrap().contains("Unconfirmed"));
-    s.observe(false).unwrap();
-    assert!(s.act(3, Some(1), Action::Press {}).is_err());
+    s.target.changed.set(true);
+    let fresh = s.observe(false).unwrap();
+    assert_eq!(fresh["status"], "unconfirmed");
+    assert_eq!(s.act(3, Some(1), Action::Press {}), Err(UNCERTAIN));
     assert_eq!(s.target.calls.get(), 1);
 }
 #[test]

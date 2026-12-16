@@ -26,6 +26,7 @@ const UNFOCUSED: &str = "Window still shared. No input sent. Observe again. Fore
 const INTERRUPTED: &str = "Window still shared. User input interrupted control before dispatch. Wait for the user to finish, then observe again before acting";
 const NO_FRAME: &str = "Window still shared. Use the accessible controls for now. Observe again for a fresh screenshot before any pointer action";
 const UNCERTAIN: &str = "Action outcome uncertain. Do not repeat. Hand back to the user";
+const EFFECT_TIMEOUT: Duration = Duration::from_secs(3);
 const LIMIT: usize = 256;
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -296,10 +297,21 @@ impl<W: Window> Session<W> {
         if self.mode != Mode::Observe {
             self.target.mark_input();
         }
+        let tree = self.read_tree()?;
+        let mut view = self.snapshot(tree, image)?;
+        if self.uncertain {
+            view["status"] = json!("unconfirmed");
+        }
+        Ok(view)
+    }
+    fn read_tree(&self) -> Result<Tree<W::Element>> {
         let tree = self.target.read()?;
         if tree.protected {
             return Err("Sensitive control detected. Hand back to the user");
         }
+        Ok(tree)
+    }
+    fn snapshot(&mut self, tree: Tree<W::Element>, image: bool) -> Result<Value> {
         let mut result =
             json!({"snapshotId":self.count+1,"nodes":tree.nodes(),"truncated":tree.truncated});
         if image {
@@ -329,6 +341,48 @@ impl<W: Window> Session<W> {
         self.previous = Some((tree, result["image"].as_str().map(str::to_owned)));
         Ok(result)
     }
+    // AXPress can return before a browser has even started navigating. Poll
+    // only the approved tree, checking for input before and after each read.
+    // Publish one snapshot and capture at most one post-action frame.
+    fn observe_effect(
+        &mut self,
+        before: &Tree<W::Element>,
+        action: &Action,
+        image: bool,
+    ) -> Result<(Value, bool)> {
+        let focusing = matches!(action, Action::Focus {});
+        let deadline = Instant::now() + EFFECT_TIMEOUT;
+        let mut delay = Duration::from_millis(130);
+        loop {
+            std::thread::sleep(delay);
+            self.check()?;
+            let interrupted = self.target.check_control(self.mode, focusing).is_err();
+            // Each candidate view needs its own input baseline, including
+            // background views made while the user works in another app.
+            self.target.mark_input();
+            let tree = self.read_tree()?;
+            let interrupted =
+                interrupted || self.target.check_control(self.mode, focusing).is_err();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !interrupted
+                && matches!(
+                    action,
+                    Action::Press {} | Action::Scroll { .. } | Action::SetValue { .. }
+                )
+                && !remaining.is_zero()
+                && before.bounds == tree.bounds
+                && before.nodes() == tree.nodes()
+            {
+                delay = (delay * 2).min(Duration::from_millis(500)).min(remaining);
+                continue;
+            }
+            let view = self.snapshot(tree, image)?;
+            return Ok((
+                view,
+                interrupted || self.target.check_control(self.mode, focusing).is_err(),
+            ));
+        }
+    }
     fn act(&mut self, snapshot: u64, reference: Option<usize>, action: Action) -> Result<Value> {
         if let Err(error) = self.check() {
             self.previous = None;
@@ -347,10 +401,7 @@ impl<W: Window> Session<W> {
         let focusing = matches!(action, Action::Focus {});
         self.target.check_control(self.mode, focusing)?;
         let image = frame.is_some();
-        let now = self.target.read()?;
-        if now.protected {
-            return Err("Sensitive control detected. Hand back to the user");
-        }
+        let now = self.read_tree()?;
         // Focus targets the retained window itself. A background app can
         // animate or rebuild its controls while the user switches windows.
         if !focusing && (before.bounds != now.bounds || before.nodes() != now.nodes()) {
@@ -406,15 +457,13 @@ impl<W: Window> Session<W> {
             }
             return Err(UNCERTAIN);
         }
-        std::thread::sleep(Duration::from_millis(130));
-        let interrupted = self.target.check_control(self.mode, focusing).is_err();
         // Focus has no application-side input to replay. Losing the race
         // to a user switching apps again must not poison the next snapshot.
         if focusing {
             self.uncertain = false;
         }
-        let mut after = self
-            .observe(image)
+        let (mut after, interrupted) = self
+            .observe_effect(&before, &action, image)
             .map_err(|e| if focusing { e } else { UNCERTAIN })?;
         if focusing && (interrupted || after["focused"] != true) {
             after["status"] = json!("paused");
@@ -445,6 +494,9 @@ impl<W: Window> Session<W> {
             "Unconfirmed. Do not repeat this action"
         });
         self.uncertain = !verified;
+        if self.uncertain {
+            after["status"] = json!("unconfirmed");
+        }
         Ok(after)
     }
 }

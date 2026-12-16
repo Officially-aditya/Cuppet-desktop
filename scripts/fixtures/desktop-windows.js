@@ -47,12 +47,43 @@ function run() {
   };
   const selectedToggle = toggle(target);
   const otherToggle = toggle(other);
+  // A momentary button with no immediate state change, like an AXPress
+  // which starts an asynchronous browser navigation.
+  let loadedAt = 0;
+  let presses = 0;
+  ObjC.registerSubclass({
+    name: 'DelayedPage',
+    superclass: 'NSObject',
+    methods: {
+      'loadPage:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          presses++;
+          loadedAt = Date.now() + 650;
+        },
+      },
+    },
+  });
+  const handler = $.DelayedPage.alloc.init;
+  const load = $.NSButton.alloc.initWithFrame($.NSMakeRect(16, 44, 180, 26));
+  load.title = 'Load page';
+  load.target = handler;
+  load.action = 'loadPage:';
+  target.contentView.addSubview(load);
   signal('ready');
   let resized = false;
   let closed = false;
   let switched = false;
   const deadline = Date.now() + 300000;
   while (!has('quit') && Date.now() < deadline) {
+    if (loadedAt && Date.now() >= loadedAt) {
+      loadedAt = 0;
+      load.title = 'Page loaded';
+    }
+    if (has('check-page') && !has('checked-page')) {
+      signal('page-presses-' + presses);
+      signal('checked-page');
+    }
     if (has('hide') && !has('hidden')) {
       $.NSApplication.sharedApplication.hide(null);
       signal('hidden');

@@ -17,6 +17,13 @@ function sharedMode(mode, images) {
     ' Use cuppet_desktop_observe. Do not request access again.';
 }
 function recoveryState(reply, pause, mode) {
+  if (reply.ok && reply.result.status === 'unconfirmed') {
+    return {
+      status: 'unconfirmed',
+      actionSent: true,
+      nextStep: 'The previous action was sent but its effect is uncertain. Do not repeat it. Hand back to the user. Further actions are blocked.',
+    };
+  }
   if (pause || paused(reply)) {
     const cause = reply.ok ? pause : reply;
     return {
@@ -237,7 +244,9 @@ export class DesktopHost {
             const until = Date.now() + timeoutMs;
             do {
               reply = await send({ op: 'observe' });
-              if (reply?.ok ? reply.result.nodes.some(n => [n.label, n.value].some(s => s.includes(contains))) : !paused(reply)) break;
+              if (reply?.ok
+                ? reply.result.status === 'unconfirmed' || reply.result.nodes.some(n => [n.label, n.value].some(s => s.includes(contains)))
+                : !paused(reply)) break;
               const remaining = until - Date.now();
               if (remaining <= 0) {
                 if (paused(reply)) break;

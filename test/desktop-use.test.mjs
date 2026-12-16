@@ -175,6 +175,40 @@ test('focus loss and user input pause actions without closing the tool session o
   assert.deepEqual(replies, []);
 });
 
+test('a dispatched but unconfirmed action keeps handback instructions on every read', async t => {
+  const f = fixture(t);
+  const factory = f.controller.pipe;
+  f.controller.pipe = () => {
+    const pipe = factory();
+    const request = pipe.request;
+    pipe.request = async value => {
+      const reply = await request(value);
+      if (['observe', 'act'].includes(value.op)) {
+        Object.assign(reply.result, { status: 'unconfirmed', focused: false });
+        if (value.op === 'act') reply.result.outcome = 'Unconfirmed. Do not repeat this action';
+      }
+      return reply;
+    };
+    return pipe;
+  };
+  const session = await f.send('background', false);
+  for (const request of [
+    call('act', { snapshotId: 1, action: 'press', ref: 1 }),
+    call('observe'),
+    call('wait', { contains: 'not present', timeoutMs: 100 }),
+  ]) {
+    const result = await session.execute(request);
+    assert.ok(result.success, result.output);
+    const state = JSON.parse(result.output);
+    assert.equal(state.status, 'unconfirmed');
+    assert.equal(state.actionSent, true);
+    assert.match(state.nextStep, /hand back/i);
+    assert.doesNotMatch(state.nextStep, /use press|use focus/i);
+    assert.ok(result.output.indexOf('nextStep') < result.output.indexOf('nodes'));
+  }
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'act', 'observe', 'observe']);
+});
+
 test('the agent gets fresh controls after an interrupted action, without a second dispatch or approval', async t => {
   for (const reason of ['focus', 'input', 'stale', 'frame', 'window']) {
     const f = fixture(t);
