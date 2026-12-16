@@ -183,11 +183,16 @@ async function checkAgentRecovery(original) {
   const turn = host.offer({
     sessionId, providerID: provider.providerID, signal: new AbortController().signal, allowed: () => true,
   });
-  let approvals = 0, prompts = 0;
+  let approvals = 0, prompts = 0, restores = 0;
   const desktop = new DesktopController({
     root, provider: () => provider, notify() {},
     shortcut: { register: () => true, unregister() {} },
-    confirm: async ({ detail }) => {
+    confirm: async ({ detail, buttons }) => {
+      if (focusOnly && approvals === 1 && buttons[0] === 'Stop sharing' && buttons[1] === 'Check again') {
+        if (++restores !== 1 || !detail.startsWith('FrameCheck\n')) return false;
+        signal('restore');
+        return true;
+      }
       if (++prompts > 2 || !detail.startsWith('FrameCheck · ' + bundleId + ' · ') || !detail.includes(' · ' + title + '\n')) return false;
       if (!detail.startsWith(original + '\n')) return 'next';
       approvals++;
@@ -222,6 +227,21 @@ async function checkAgentRecovery(original) {
     const focused = await call('act', { snapshotId: paused.snapshotId, action: 'focus' });
     assert.equal(focused.focused, true);
     assert.equal(focused.nodes.find(n => n.label === 'Test toggle').value, '0');
+    if (focusOnly) {
+      signal('minimize');
+      const view = await call('observe', {});
+      assert.equal(restores, 1);
+      assert.equal(view.snapshotId, focused.snapshotId + 1);
+      assert.ok(view.nodes.some(n => n.label === 'Page loaded'), 'Resumed on the wrong window');
+      const timeout = await call('wait', { contains: 'Missing text', timeoutMs: 200 });
+      assert.equal(timeout.matched, false);
+      assert.equal(timeout.status, 'timed_out');
+      assert.ok(timeout.nodes.some(n => n.label === 'Page loaded'));
+      const next = await call('wait', {});
+      assert.ok(next.snapshotId > timeout.snapshotId);
+      assert.equal(next.nodes.find(n => n.label === 'Test toggle').value, '0');
+      console.log('Verified in-turn recovery of a minimized window and continued use after a text timeout.');
+    }
     assert.equal(approvals, 1);
     assert.equal(desktop.state().activity.appName, 'FrameCheck');
   } finally {
@@ -339,7 +359,7 @@ async function stress() {
   execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', bundleId, join(bundle, 'Contents/Info.plist')]);
   execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', bundle]);
   fixture = spawn(join(bundle, 'Contents/MacOS/applet'), [], {
-    env: { ...process.env, FIXTURE_DIR: dir, FIXTURE_TITLE: title, FIXTURE_PICKER_ONLY: pickerOnly ? '1' : '0' },
+    env: { ...process.env, FIXTURE_DIR: dir, FIXTURE_TITLE: title, FIXTURE_CONTROL_MINIMIZE: pickerOnly || focusOnly ? '1' : '0' },
     stdio: 'inherit',
   });
   await once(fixture, 'spawn');

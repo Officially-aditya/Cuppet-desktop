@@ -272,10 +272,37 @@ pub struct Target {
     app_name: String,
     ax: Handle,
     window: Handle,
+    selected_id: Option<u32>,
     title: String,
     selected_title: String,
     inputs: u32,
 }
+
+// Run only on the retained AX object. Its process and live window role
+// must already have been checked before relying on an unlisted window.
+fn check_window_id(listed: bool, selected: Option<u32>, current: Option<u32>) -> Result<()> {
+    match (selected, current) {
+        (Some(a), Some(b)) if a != b => Err(LOST),
+        (Some(_), Some(_)) => Ok(()),
+        _ if listed => Ok(()),
+        _ => Err(WINDOW_UNLISTED),
+    }
+}
+
+#[test]
+fn retained_window_needs_an_exact_positive_match_while_missing_from_ax() {
+    assert_eq!(check_window_id(false, Some(12), Some(12)), Ok(()));
+    for listed in [false, true] {
+        assert_eq!(check_window_id(listed, Some(12), Some(13)), Err(LOST));
+        for (selected, current) in [(None, None), (Some(12), None), (None, Some(12))] {
+            assert_eq!(
+                check_window_id(listed, selected, current),
+                if listed { Ok(()) } else { Err(WINDOW_UNLISTED) }
+            );
+        }
+    }
+}
+
 impl Target {
     fn is_focused(&self) -> bool {
         self.ax
@@ -508,6 +535,7 @@ impl Target {
                     app: app.clone(),
                     app_name: name.clone(),
                     ax: ax.clone(),
+                    selected_id: w.window_id().ok(),
                     window: w,
                     title,
                     selected_title,
@@ -577,16 +605,14 @@ impl Window for Target {
         {
             return Err(WINDOW_MINIMIZED);
         }
-        // During a Space or tab switch AXWindows can contain other windows
-        // while omitting this one. Accept main/focused only when it is the
-        // exact retained AX object, never a replacement with the same title.
-        if !listed
-            && !self.ax.matches("AXMainWindow", &self.window)
-            && !self.ax.matches("AXFocusedWindow", &self.window)
-        {
-            return Err(WINDOW_UNLISTED);
-        }
-        Ok(())
+        // Safari may omit a live background window from all three AX
+        // attributes. Require the picker-time WindowServer ID in that case.
+        // Never swap in a different object, even if its title or ID matches.
+        let known_to_ax = listed
+            || self.ax.matches("AXMainWindow", &self.window)
+            || self.ax.matches("AXFocusedWindow", &self.window);
+        let current_id = self.selected_id.and_then(|_| self.window.window_id().ok());
+        check_window_id(known_to_ax, self.selected_id, current_id)
     }
     fn focused(&self) -> Result<bool> {
         Ok(self.is_focused())

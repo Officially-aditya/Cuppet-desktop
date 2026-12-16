@@ -32,6 +32,7 @@ const UNFOCUSED: &str = "Window still shared. No input sent. Observe again. Fore
 const INTERRUPTED: &str = "Window still shared. User input interrupted control before dispatch. Wait for the user to finish, then observe again before acting";
 const NO_FRAME: &str = "Window still shared. Use the accessible controls for now. Observe again for a fresh screenshot before any pointer action";
 const UNCERTAIN: &str = "Action outcome uncertain. Do not repeat. Hand back to the user";
+const UNCONFIRMED: &str = "Unconfirmed. Do not repeat this action";
 const EFFECT_TIMEOUT: Duration = Duration::from_secs(3);
 const READ_SETTLE_TIMEOUT: Duration = Duration::from_millis(750);
 const LIMIT: usize = 256;
@@ -397,34 +398,55 @@ impl<W: Window> Session<W> {
         &mut self,
         before: &Tree<W::Element>,
         action: &Action,
-        image: bool,
+        element: Option<&W::Element>,
+        frame: Option<&str>,
     ) -> Result<(Value, bool)> {
         let focusing = matches!(action, Action::Focus {});
-        let deadline = Instant::now() + EFFECT_TIMEOUT;
+        let start = Instant::now();
+        let deadline = start + EFFECT_TIMEOUT;
+        // Some pointer and key actions only change pixels. Allow a short
+        // redraw before taking the single result frame. Missing controls
+        // still get the full read budget, even for these actions.
+        let effect_deadline = if frame.is_some() && element.is_none() {
+            start + READ_SETTLE_TIMEOUT
+        } else {
+            deadline
+        };
         let mut delay = Duration::from_millis(130);
         loop {
             std::thread::sleep(delay);
             let (tree, interrupted) = self.read_when_ready(deadline, Some(action))?;
             let interrupted =
                 interrupted || self.target.check_control(self.mode, focusing).is_err();
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if !interrupted
-                && matches!(
-                    action,
-                    Action::Press {} | Action::Scroll { .. } | Action::SetValue { .. }
-                )
-                && !remaining.is_zero()
-                && before.bounds == tree.bounds
-                && before.nodes() == tree.nodes()
-            {
+            let ready = match action {
+                Action::Focus {} => true,
+                // A redraw elsewhere cannot confirm a field edit. Wait for
+                // the requested value on the same retained element.
+                Action::SetValue { text } => element.is_some_and(|target| {
+                    tree.entries
+                        .iter()
+                        .any(|(n, e)| n.value == *text && W::same(e, target))
+                }),
+                _ => before.bounds != tree.bounds || before.nodes() != tree.nodes(),
+            };
+            let remaining = effect_deadline.saturating_duration_since(Instant::now());
+            if !interrupted && !ready && !remaining.is_zero() {
                 delay = (delay * 2).min(Duration::from_millis(500)).min(remaining);
                 continue;
             }
-            let view = self.snapshot(tree, image)?;
-            return Ok((
-                view,
-                interrupted || self.target.check_control(self.mode, focusing).is_err(),
-            ));
+            let view = self.snapshot(tree, frame.is_some())?;
+            let interrupted =
+                interrupted || self.target.check_control(self.mode, focusing).is_err();
+            let verified = match action {
+                // The exact field value remains verifiable after a focus switch.
+                Action::SetValue { .. } => ready,
+                Action::Focus {} => !interrupted && view["focused"] == true,
+                _ => {
+                    !interrupted
+                        && (ready || view["image"].as_str().is_some_and(|new| Some(new) != frame))
+                }
+            };
+            return Ok((view, verified));
         }
     }
     fn act(&mut self, snapshot: u64, reference: Option<usize>, action: Action) -> Result<Value> {
@@ -473,7 +495,9 @@ impl<W: Window> Session<W> {
         };
         let element = if let Some(name) = semantic {
             let i = reference.and_then(|r| r.checked_sub(1)).ok_or(DENIED)?;
-            let (n, e) = now.entries.get(i).ok_or(DENIED)?;
+            // A plausible ref can be absent from the current control list.
+            // Nothing was dispatched. Invalidate this snapshot and refresh.
+            let (n, e) = now.entries.get(i).ok_or(STALE)?;
             if !n.enabled || !n.actions.contains(&name) || !W::same(&before.entries[i].1, e) {
                 return Err(STALE);
             }
@@ -506,36 +530,33 @@ impl<W: Window> Session<W> {
         if focusing {
             self.uncertain = false;
         }
-        let (mut after, interrupted) = self
-            .observe_effect(&before, &action, image)
-            .map_err(|e| if focusing { e } else { UNCERTAIN })?;
-        if focusing && (interrupted || after["focused"] != true) {
+        let (mut after, verified) =
+            match self.observe_effect(&before, &action, element, frame.as_deref()) {
+                Ok(result) => result,
+                Err(error) if focusing => return Err(error),
+                // An inaccessible window after dispatch is never a pre-dispatch
+                // pause. Keep the pipe readable and the action lock engaged.
+                Err(error) if window_paused(error) => {
+                    return Ok(json!({
+                        "status": "unconfirmed",
+                        "outcome": UNCONFIRMED,
+                        "pause": "window",
+                        "message": error,
+                    }))
+                }
+                Err(_) => return Err(UNCERTAIN),
+            };
+        if focusing && !verified {
             after["status"] = json!("paused");
             after["outcome"] = json!("Focus interrupted. Window still shared");
             after["nextStep"] =
                 json!("Wait for the user to finish, then observe again before acting");
             return Ok(after);
         }
-        let changed = self.previous.as_ref().is_some_and(|(t, new_frame)| {
-            before.nodes() != t.nodes()
-                || before.bounds != t.bounds
-                || (new_frame.is_some() && frame != *new_frame)
-        });
-        let verified = match &action {
-            // The requested value on the same retained element is
-            // independently verifiable even if another window took focus.
-            Action::SetValue { text } => self
-                .previous
-                .as_ref()
-                .and_then(|(t, _)| t.entries.iter().find(|(_, e)| W::same(e, element.unwrap())))
-                .is_some_and(|(n, _)| n.value == *text),
-            Action::Focus {} => after["focused"] == true,
-            _ => !interrupted && changed,
-        };
         after["outcome"] = json!(if verified {
             "Observed UI change. Verify the intended effect before continuing"
         } else {
-            "Unconfirmed. Do not repeat this action"
+            UNCONFIRMED
         });
         self.uncertain = !verified;
         if self.uncertain {

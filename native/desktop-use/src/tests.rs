@@ -18,12 +18,15 @@ struct Fake {
     no_frame: Cell<bool>,
     calls: std::rc::Rc<Cell<usize>>,
     frame: Cell<u8>,
+    redraw_frame_on_dispatch: bool,
     unchanged: Cell<bool>,
     delayed_reads: Cell<usize>,
     missing_reads: Cell<usize>,
     missing_after_press: usize,
     input_while_missing: bool,
     lose_while_missing: bool,
+    redraw_while_waiting: bool,
+    replace_on_change: bool,
     interrupt_on_change: bool,
     sensitive_on_change: bool,
     captures: Cell<usize>,
@@ -61,6 +64,9 @@ impl Window for Fake {
             self.delayed_reads.set(self.delayed_reads.get() - 1);
             if self.delayed_reads.get() == 0 {
                 self.changed.set(true);
+                if self.replace_on_change {
+                    self.replaced.set(true);
+                }
                 if self.interrupt_on_change {
                     self.input.set(!self.input.get());
                 }
@@ -81,6 +87,8 @@ impl Window for Fake {
             "button".into(),
             if self.secret.get() {
                 "Password"
+            } else if self.redraw_while_waiting && self.calls.get() > 0 {
+                "Loading"
             } else {
                 "Test"
             }
@@ -99,6 +107,9 @@ impl Window for Fake {
     fn perform(&self, _: Option<&bool>, action: &Action, _: Bounds, _: Mode) -> Result<()> {
         self.calls.set(self.calls.get() + 1);
         self.missing_reads.set(self.missing_after_press);
+        if self.redraw_frame_on_dispatch {
+            self.frame.set(1);
+        }
         if matches!(action, Action::Focus {}) {
             self.unfocused.set(false);
         } else if !self.unchanged.get() && self.delayed_reads.get() == 0 {
@@ -257,6 +268,20 @@ fn input_invalidates_the_action_but_a_new_observation_can_resume_control() {
 }
 
 #[test]
+fn absent_control_reference_gets_a_fresh_view_without_dispatch() {
+    let mut s = session(Mode::Background, false);
+    s.observe(false).unwrap();
+    let reply = response(s.act(1, Some(LIMIT), Action::Press {}));
+    assert_eq!(reply["fatal"], false);
+    assert_eq!(reply["pause"], "stale");
+    assert!(s.previous.is_none());
+    assert_eq!(s.target.calls.get(), 0);
+    s.observe(false).unwrap();
+    s.act(2, Some(1), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
 fn only_transient_pre_dispatch_errors_keep_the_pipe_open() {
     for (error, reason) in [
         (STALE, "stale"),
@@ -357,10 +382,93 @@ fn persistent_gaps_are_bounded_and_never_redispatch_input() {
     s.target.missing_reads.set(0);
     s.target.missing_after_press = usize::MAX;
     s.observe(false).unwrap();
-    assert_eq!(s.act(2, Some(1), Action::Press {}), Err(UNCERTAIN));
+    let reply = response(s.act(2, Some(1), Action::Press {}));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["pause"], "window");
+    assert_eq!(reply["result"]["message"], WINDOW_PENDING);
+    assert_eq!(reply["result"]["status"], "unconfirmed");
+    assert!(reply["result"].get("snapshotId").is_none());
+    assert!(reply["result"].get("nodes").is_none());
+    assert!(s.previous.is_none());
     assert_eq!(s.target.calls.get(), 1);
     assert!(s.uncertain);
     assert_eq!(s.count, 2);
+    s.target.missing_reads.set(0);
+    let fresh = s.observe(false).unwrap();
+    assert_eq!(fresh["snapshotId"], 3);
+    assert_eq!(fresh["status"], "unconfirmed");
+    assert_eq!(s.act(3, Some(1), Action::Press {}), Err(UNCERTAIN));
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn delayed_visual_and_key_effects_need_only_one_dispatch_and_one_result() {
+    for action in [
+        Action::Click { x: 1, y: 2 },
+        Action::DoubleClick { x: 1, y: 2 },
+        Action::Drag {
+            x: 1,
+            y: 2,
+            end_x: 3,
+            end_y: 4,
+        },
+        Action::Key { key: Key::Tab },
+    ] {
+        let mut s = session(Mode::Foreground, true);
+        s.observe(true).unwrap();
+        s.target.delayed_reads.set(2);
+        let view = s.act(1, None, action).unwrap();
+        assert_eq!(view["nodes"][0]["value"], "true");
+        assert_eq!(view["snapshotId"], 2);
+        assert!(!s.uncertain);
+        assert_eq!(s.target.calls.get(), 1);
+        // First view, pre-dispatch comparison, one resulting frame.
+        assert_eq!(s.target.captures.get(), 3);
+    }
+}
+
+#[test]
+fn a_pixel_only_change_cannot_override_a_user_interruption() {
+    for interrupted in [false, true] {
+        let mut s = session(Mode::Foreground, true);
+        s.target.unchanged.set(true);
+        s.target.redraw_frame_on_dispatch = true;
+        s.target.input_on_dispatch = interrupted;
+        s.observe(true).unwrap();
+        let view = s.act(1, None, Action::Click { x: 1, y: 2 }).unwrap();
+        assert_eq!(view["image"], "image1");
+        assert_eq!(view["nodes"][0]["value"], "false");
+        assert_eq!(s.uncertain, interrupted);
+        assert_eq!(s.target.calls.get(), 1);
+        assert_eq!(s.target.captures.get(), 3);
+    }
+}
+
+#[test]
+fn field_verification_waits_for_the_original_element_despite_other_changes() {
+    for replaced in [false, true] {
+        let mut s = session(Mode::Background, false);
+        s.observe(false).unwrap();
+        s.target.redraw_while_waiting = true;
+        s.target.replace_on_change = replaced;
+        s.target.delayed_reads.set(2);
+        let view = s
+            .act(
+                1,
+                Some(1),
+                Action::SetValue {
+                    text: "true".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(view["nodes"][0]["value"], "true");
+        assert_eq!(s.uncertain, replaced);
+        if replaced {
+            assert_eq!(view["status"], "unconfirmed");
+            assert_eq!(s.act(2, Some(1), Action::Press {}), Err(UNCERTAIN));
+        }
+        assert_eq!(s.target.calls.get(), 1);
+    }
 }
 
 #[test]

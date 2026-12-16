@@ -300,7 +300,7 @@ test('Stop during automatic recovery discards the fresh state and never retries 
   assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'act', 'observe']);
 });
 
-test('temporary loss of a window during recovery returns no stale controls and wait can see it restored', async t => {
+test('temporary loss during recovery is bridged by reads within the original action call', async t => {
   const f = fixture(t);
   const create = f.controller.pipe;
   const missing = { ok: false, fatal: false, pause: 'window', error: 'Window still shared.' };
@@ -321,19 +321,205 @@ test('temporary loss of a window during recovery returns no stale controls and w
   };
   const desktop = await f.send('background', false);
   const act = snapshotId => desktop.execute(call('act', { snapshotId, action: 'press', ref: 1 }));
-  const paused = JSON.parse((await act(1)).output);
-  assert.equal(paused.status, 'paused');
-  assert.equal(paused.reason, 'window');
-  assert.equal(paused.actionSent, false);
-  assert.equal(paused.snapshotId, undefined);
-  assert.equal(paused.nodes, undefined);
+  const fresh = JSON.parse((await act(1)).output);
+  assert.equal(fresh.status, 'paused');
+  assert.equal(fresh.reason, 'stale');
+  assert.equal(fresh.actionSent, false);
+  assert.equal(fresh.nodes[0].label, 'restored');
   assert.equal(f.controller.state().sharing, 'B');
-  const fresh = JSON.parse((await desktop.execute(call('wait', { contains: 'restored' }))).output);
   assert.equal(fresh.snapshotId, 2);
   assert.match(fresh.nextStep, /without taking focus/);
+  assert.doesNotMatch(fresh.nextStep, /wait for the user/i);
   assert.equal((await act(2)).success, false);
   assert.equal(desktop.pendingOrLive, false);
   assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'act', 'observe', 'observe', 'observe', 'act']);
+});
+
+function scriptedDesktop(t, respond) {
+  const f = fixture(t);
+  const create = f.controller.pipe;
+  f.controller.pipe = onExit => {
+    const pipe = create(onExit);
+    const request = pipe.request;
+    pipe.request = async req => {
+      const initial = await request(req);
+      return ['observe', 'act'].includes(req.op) ? respond(req) : initial;
+    };
+    return pipe;
+  };
+  return f;
+}
+
+const windowGap = { ok: false, fatal: false, pause: 'window', error: 'Window still shared.' };
+const restoredView = (snapshotId, extra = {}) => ({
+  ok: true, result: { snapshotId, nodes: [{ label: 'Production', value: '' }], focused: false, ...extra },
+});
+
+test('an ordinary observation waits out a disappearing window without losing the requested image', async t => {
+  const replies = [windowGap, windowGap, restoredView(2, { image: 'QUJD' })];
+  const f = scriptedDesktop(t, () => replies.shift());
+  const desktop = await f.send('background', true);
+  const result = await desktop.execute(call('observe', { screenshot: true }));
+  assert.ok(result.success, result.output);
+  const view = JSON.parse(result.output);
+  assert.equal(view.snapshotId, 2);
+  assert.match(view.nextStep, /without taking focus/);
+  assert.equal(result.contentItems[1].imageUrl, 'data:image/png;base64,QUJD');
+  assert.deepEqual(f.requests.slice(2), Array(3).fill({ op: 'observe', screenshot: true }));
+  assert.deepEqual(f.lifecycle, ['confirm']);
+});
+
+test('a text timeout returns current controls and explicit non-match, and the next wait can succeed', async t => {
+  let id = 0;
+  const f = scriptedDesktop(t, () => restoredView(++id));
+  const desktop = await f.send('background', false);
+  const timed = await desktop.execute(call('wait', { contains: 'Missing', timeoutMs: 100 }));
+  assert.ok(timed.success, timed.output);
+  const state = JSON.parse(timed.output);
+  assert.equal(state.status, 'timed_out');
+  assert.equal(state.matched, false);
+  assert.equal(state.snapshotId, id);
+  assert.equal(state.nodes[0].label, 'Production');
+  assert.match(state.nextStep, /cuppet_desktop_wait/);
+  assert.equal(timed.contentItems[0].text, timed.output);
+  const next = JSON.parse((await desktop.execute(call('wait', { contains: 'Production' }))).output);
+  assert.equal(next.matched, true);
+  assert.ok(next.snapshotId > state.snapshotId);
+  assert.ok(desktop.pendingOrLive);
+});
+
+test('wait without a text guess can recover a paused window, never reusing earlier refs', async t => {
+  let missing = true;
+  const f = scriptedDesktop(t, () => missing ? windowGap : restoredView(7));
+  const desktop = await f.send('background', false);
+  const first = await desktop.execute(call('wait', { timeoutMs: 100 }));
+  assert.ok(first.success, first.output);
+  const pause = JSON.parse(first.output);
+  assert.equal(pause.status, 'paused');
+  assert.equal(pause.reason, 'window');
+  assert.equal(pause.snapshotId, undefined);
+  assert.equal(pause.nodes, undefined);
+  assert.match(pause.nextStep, /cuppet_desktop_wait/);
+  missing = false;
+  const next = JSON.parse((await desktop.execute(call('wait'))).output);
+  assert.equal(next.snapshotId, 7);
+  assert.equal(next.matched, undefined);
+  assert.ok(f.requests.slice(2).every(req => req.op === 'observe'));
+  assert.deepEqual(f.lifecycle, ['confirm']);
+});
+
+test('post-dispatch loss permits read-only recovery but always keeps the uncertainty warning', async t => {
+  const replies = [
+    { ok: true, result: { status: 'unconfirmed', pause: 'window', message: 'Window still shared.' } },
+    windowGap,
+    restoredView(4, { status: 'unconfirmed' }),
+  ];
+  const f = scriptedDesktop(t, () => replies.shift());
+  const desktop = await f.send('background', false);
+  const result = await desktop.execute(call('act', { snapshotId: 3, action: 'press', ref: 1 }));
+  assert.ok(result.success, result.output);
+  const state = JSON.parse(result.output);
+  assert.equal(state.status, 'unconfirmed');
+  assert.equal(state.actionSent, true);
+  assert.equal(state.snapshotId, 4);
+  assert.match(state.nextStep, /do not repeat/i);
+  assert.doesNotMatch(state.nextStep, /use press|use focus/i);
+  assert.deepEqual(f.requests.slice(2).map(r => r.op), ['act', 'observe', 'observe']);
+  assert.equal((await desktop.execute(call('act', { snapshotId: 4, action: 'press', ref: 1 }))).success, false);
+  assert.equal(f.requests.filter(req => req.op === 'act').length, 1);
+});
+
+test('persistent gaps offer recovery inside the same grant, with no repeat prompt until it returns', async t => {
+  let now = Date.now(), restored = false;
+  t.mock.method(Date, 'now', () => now);
+  const f = scriptedDesktop(t, () => {
+    now += 10_000;
+    return restored ? restoredView(4) : windowGap;
+  });
+  const session = await f.send('background', false);
+  const prompts = [];
+  f.controller.confirm = async options => {
+    prompts.push(options);
+    return true;
+  };
+  const first = JSON.parse((await session.execute(call('observe'))).output);
+  assert.equal(first.status, 'paused');
+  assert.equal(first.snapshotId, undefined);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].cancelId, 0);
+  assert.deepEqual(prompts[0].buttons, ['Stop sharing', 'Check again']);
+  assert.equal(JSON.parse((await session.execute(call('observe'))).output).status, 'paused');
+  assert.equal(prompts.length, 1);
+  restored = true;
+  assert.equal(JSON.parse((await session.execute(call('observe'))).output).snapshotId, 4);
+  restored = false;
+  f.controller.confirm = async () => { restored = true; return true; };
+  assert.equal(JSON.parse((await session.execute(call('observe'))).output).snapshotId, 4);
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', ...Array(6).fill('observe')]);
+  assert.deepEqual(f.lifecycle, ['confirm']);
+  assert.ok(session.pendingOrLive);
+});
+
+test('Stop, cancellation and dismissal while restoring sharing cannot trigger another read', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const stop of ['shortcut', 'abort', 'dismiss']) {
+    const f = scriptedDesktop(t, () => {
+      now += 10_000;
+      return windowGap;
+    });
+    const session = await f.send('background', false);
+    const shown = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    f.controller.confirm = options => { shown.resolve(options); return answer.promise; };
+    const result = session.execute(call('act', { snapshotId: 2, action: 'press', ref: 1 }));
+    const options = await Promise.race([shown.promise, result.then(() => null)]);
+    assert.ok(options);
+    if (stop === 'shortcut') f.stop();
+    if (stop === 'abort') f.signal.abort();
+    answer.resolve(stop !== 'dismiss');
+    assert.equal((await result).success, false);
+    assert.ok(options.signal.aborted);
+    assert.equal(session.pendingOrLive, false);
+    assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'act', 'observe']);
+    assert.deepEqual(f.lifecycle, ['confirm', 'closed', 'unregister']);
+  }
+});
+
+test('Stop during a recovery delay cancels polling and keeps no stale snapshot', async t => {
+  const first = Promise.withResolvers();
+  const f = scriptedDesktop(t, () => {
+    first.resolve();
+    return windowGap;
+  });
+  const session = await f.send();
+  const pending = session.execute(call('observe'));
+  await first.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  f.stop();
+  const result = await pending;
+  assert.equal(result.success, false);
+  assert.match(result.output, /ended|stopped/i);
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'observe']);
+});
+
+test('malformed actions do not reach the helper, corrected input uses the same live grant', async t => {
+  const f = scriptedDesktop(t, () => restoredView(8, { width: 800, height: 600, image: 'QUJD' }));
+  const desktop = await f.send();
+  await desktop.execute(call('observe', { screenshot: true }));
+  for (const input of [
+    { action: 'press' }, { action: 'scroll', ref: 3 }, { action: 'key', key: 'enter' },
+    { action: 'click', x: 800, y: 599 }, { action: 'set_value', ref: 1, text: marker + '\n' },
+  ]) {
+    const bad = await desktop.execute(call('act', { snapshotId: 8, ...input }));
+    assert.equal(bad.success, false);
+    assert.match(bad.output, /No action sent/);
+    assert.equal(JSON.parse(bad.output).actionSent, false);
+    assert.doesNotMatch(bad.output, new RegExp(marker));
+  }
+  assert.ok((await desktop.execute(call('act', { snapshotId: 8, action: 'press', ref: 1 }))).success);
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'observe', 'act']);
+  assert.ok(desktop.pendingOrLive);
 });
 
 test('sharing offers the in-app Stop button and global shortcut, and either revokes access', async t => {
@@ -1054,6 +1240,8 @@ test('native agent instructions include desktop guidance without changing ordina
     adapter: {
       async stream(messages, hooks) {
         assert.match(messages[0].content, /cuppet_desktop_request_access/);
+        assert.match(messages[0].content, /cuppet_desktop_wait without contains/);
+        assert.match(messages[0].content, /Never replay uncertain input/);
         assert.doesNotMatch(messages[0].content, /CUPPET_TOOL_POLICY/);
         const otherTools = ['browser_observe', 'cuppet_browser_snapshot', 'cuppet_delegate'];
         const visible = name => hooks.getTools().some(t => t.function.name === name);

@@ -515,7 +515,7 @@ test('Codex cannot authorize Safari, including a cached or unsolicited Computer 
   } finally { await runtime.close(); }
 });
 
-test('managed Codex can request desktop access only from the advertised parent turn', { timeout: 5000 }, async t => {
+test('managed Codex keeps desktop recovery and continued control inside the approved parent turn', { timeout: 5000 }, async t => {
   const { DesktopHost } = await import('../src/runtime/desktop-use.mjs');
   const client = new FakeCodexClient({ toolCall: false });
   const runtime = new JournaledToolRuntime({ db: {}, emit: () => {} });
@@ -524,7 +524,10 @@ test('managed Codex can request desktop access only from the advertised parent t
   const host = new DesktopHost(event => {
     if (event.type !== 'desktop.request') return;
     requests.push(event.request.op);
-    host.respond({ ...event, reply: { ok: true, result: { nodes: [], snapshotId: 1 } } });
+    const reply = requests.length === 2
+      ? { ok: false, fatal: false, pause: 'window', error: 'Window still shared.' }
+      : { ok: true, result: { snapshotId: requests.length, nodes: [{ label: 'Releases', value: '', ref: 1, actions: ['press'] }] } };
+    host.respond({ ...event, reply });
   });
   const sessionId = 'codex-desktop';
   const desktop = host.offer({ sessionId, providerID: 'codex', signal, allowed: () => true });
@@ -535,11 +538,16 @@ test('managed Codex can request desktop access only from the advertised parent t
   });
   client.finish = () => setImmediate(() => {
     invoke(501, 'child', 'cuppet_desktop_request_access', { app: 'Safari' });
-    invoke(502, 'thread-1', 'cuppet_desktop_request_access', { app: 'Safari' });
+    invoke(502, 'thread-1', 'cuppet_desktop_request_access', { app: 'Safari', mode: 'background' });
   });
   client.respond = (id, result) => {
     client.responses.push({ id, result });
     if (id === 502) invoke(503, 'thread-1', 'cuppet_desktop_observe', {});
+    else if (id === 503) invoke(504, 'thread-1', 'cuppet_desktop_wait', { contains: 'No match', timeoutMs: 100 });
+    else if (id === 504 && result.success) {
+      const { snapshotId, nodes } = JSON.parse(result.contentItems[0].text);
+      invoke(505, 'thread-1', 'cuppet_desktop_act', { action: 'press', snapshotId, ref: nodes[0].ref });
+    }
     else finish();
   };
   await runtime.run({
@@ -551,6 +559,13 @@ test('managed Codex can request desktop access only from the advertised parent t
   const names = client.threadParams.dynamicTools.map(tool => tool.name).filter(name => name.startsWith('cuppet_desktop_'));
   assert.deepEqual(names, ['cuppet_desktop_request_access', 'cuppet_desktop_observe', 'cuppet_desktop_wait', 'cuppet_desktop_act']);
   assert.match(client.responses[0].error.message, /parent turn/);
-  assert.deepEqual(client.responses.slice(1).map(r => r.result.success), [true, true]);
-  assert.deepEqual(requests, ['access', 'observe']);
+  assert.deepEqual(client.responses.slice(1).map(r => r.result.success), [true, true, true, true]);
+  const timeout = JSON.parse(client.responses.find(r => r.id === 504).result.contentItems[0].text);
+  assert.equal(timeout.status, 'timed_out');
+  assert.equal(timeout.matched, false);
+  assert.equal(timeout.snapshotId, requests.length - 1);
+  assert.equal(requests[0], 'access');
+  assert.ok(requests.length >= 5);
+  assert.ok(requests.slice(1, -1).every(op => op === 'observe'));
+  assert.equal(requests.at(-1), 'act');
 });

@@ -317,7 +317,7 @@ export class DesktopController {
       event.type !== 'desktop.request' ||
       event.sessionId !== a.sessionId ||
       event.providerID !== a.providerID ||
-      !['act', 'observe'].includes(event.request?.op)
+      !['act', 'observe', 'restore'].includes(event.request?.op)
     )
       return this.stop(a);
     try {
@@ -326,8 +326,34 @@ export class DesktopController {
         a.activity = { sessionId: a.sessionId, appName: a.appName, observeOnly: a.observeOnly };
         this.notify(this.state());
       }
+      if (event.request.op === 'restore') {
+        if (!a.windowPaused) return this.stop(a);
+        a.windowPaused = false;
+        const resume = await this.confirm({
+          type: 'info',
+          signal: a.prompt.signal,
+          title: 'Resume Desktop Use',
+          message: 'Bring the shared window back into view',
+          detail: [
+            a.appName || 'The shared window',
+            '',
+            'Cuppet paused because it still can’t read this window. Restore the same window, then choose Check again to continue this task.',
+            'Cuppet will only check that window. It won’t repeat an action or extend sharing.',
+          ].join('\n'),
+          buttons: ['Stop sharing', 'Check again'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (this.#active !== a) return;
+        if (resume !== true) return this.stop(a);
+        const accepted = await this.request('desktop.respond', { token: a.token, requestId: event.requestId, reply: { ok: true } });
+        if (!accepted) this.stop(a);
+        return;
+      }
       const reply = await a.pipe.request(event.request);
       if (this.#active !== a) return;
+      a.windowPaused = reply.ok === false && reply.fatal === false && reply.pause === 'window';
       const accepted = await this.request('desktop.respond', { token: a.token, requestId: event.requestId, reply });
       if (!accepted || reply.fatal) this.stop(a);
     } catch {

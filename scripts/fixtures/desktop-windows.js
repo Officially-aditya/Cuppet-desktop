@@ -11,7 +11,7 @@ function run() {
   // Expose the minimized Accessibility state without relying on the Dock
   // accepting a minimize request from a sandboxed, temporary applet.
   let Window = $.NSWindow;
-  if (ObjC.unwrap(env.objectForKey('FIXTURE_PICKER_ONLY')) === '1') {
+  if (ObjC.unwrap(env.objectForKey('FIXTURE_CONTROL_MINIMIZE')) === '1') {
     ObjC.registerSubclass({
       name: 'PickerTestWindow',
       superclass: 'NSWindow',
