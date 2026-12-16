@@ -28,7 +28,8 @@ function runInbox(env, dir) {
   win.contentView.addSubview(web);
   web.loadHTMLStringBaseURL(
     '<button onclick="this.textContent=\'Application received\'">Open application confirmation</button>' +
-    '<button aria-label="Delete permanently">Remove</button>', $.NSURL.URLWithString('about:blank'));
+    '<div role="dialog" aria-label="Confirm changes">' +
+    '<button aria-label="Delete permanently" onclick="this.setAttribute(\'aria-label\', \'Removed draft\')">Remove</button></div>', $.NSURL.URLWithString('about:blank'));
   const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(16, 148, 300, 26));
   field.setAccessibilityLabel('Search mail');
   win.contentView.addSubview(field);
@@ -37,17 +38,22 @@ function runInbox(env, dir) {
   subject.setAccessibilityLabel('Application confirmation');
   win.contentView.addSubview(subject);
 
+  let searchButton;
   ObjC.registerSubclass({
     name: 'InboxActions',
     superclass: 'NSObject',
     methods: {
       'searchMail:': {
         types: ['void', ['id']],
-        implementation: function (sender) { sender.title = 'Results for ' + ObjC.unwrap(field.stringValue); },
+        implementation: function () { searchButton.title = 'Results for ' + ObjC.unwrap(field.stringValue); },
       },
       'deleteMail:': {
         types: ['void', ['id']],
-        implementation: function () { signal('delete-pressed'); },
+        implementation: function (sender) { sender.title = 'Draft deleted'; signal('delete-pressed'); },
+      },
+      'signIn:': {
+        types: ['void', ['id']],
+        implementation: function () { signal('add-secure'); },
       },
     },
   });
@@ -58,9 +64,14 @@ function runInbox(env, dir) {
     control.target = handler;
     control.action = action;
     win.contentView.addSubview(control);
+    return control;
   }
-  button('Search', 'searchMail:', 148);
+  searchButton = button('Search', 'searchMail:', 148);
+  searchButton.keyEquivalent = '\r';
+  field.target = handler;
+  field.action = 'searchMail:';
   button('Delete', 'deleteMail:', 100);
+  button('Sign in', 'signIn:', 52);
   win.makeKeyAndOrderFront(null);
   const deadline = Date.now() + 60000;
   while (web.isLoading && Date.now() < deadline) {

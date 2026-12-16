@@ -3,12 +3,15 @@ use std::cell::Cell;
 
 #[derive(Default)]
 struct Fake {
+    title: Option<&'static str>,
     changed: Cell<bool>,
     lost: Cell<bool>,
     lose_access_on_capture: bool,
     replaced: Cell<bool>,
     secret: Cell<bool>,
     inbox: bool,
+    inline_code: bool,
+    keyboard_focus: Cell<Option<bool>>,
     input: Cell<bool>,
     baseline: bool,
     unfocused: Cell<bool>,
@@ -40,12 +43,18 @@ impl Window for Fake {
     fn list_for_bundle(id: &str) -> Result<Vec<Self>> {
         match id {
             "com.apple.Safari" => Ok(vec![Fake::default()]),
+            "test.help" => Ok(vec![Fake {
+                title: Some("Safari · System Settings and Keychain help"),
+                ..Fake::default()
+            }]),
             "test.no-window" => Ok(vec![]),
             _ => Err(DENIED),
         }
     }
     fn title(&self) -> String {
-        "Safari · Cuppet demo (40, 40) · com.apple.Safari".into()
+        self.title
+            .unwrap_or("Safari · Cuppet demo (40, 40) · com.apple.Safari")
+            .into()
     }
     fn app_name(&self) -> String {
         "Sa\nfa\u{202e}ri".into()
@@ -85,10 +94,13 @@ impl Window for Fake {
         t.push(
             self.replaced.get(),
             0,
-            "button".into(),
             if self.secret.get() {
-                "Password"
-            } else if self.redraw_while_waiting && self.calls.get() > 0 {
+                "AXSecureTextField"
+            } else {
+                "button"
+            }
+            .into(),
+            if self.redraw_while_waiting && self.calls.get() > 0 {
                 "Loading"
             } else {
                 "Test"
@@ -97,6 +109,16 @@ impl Window for Fake {
             self.changed.get().to_string(),
             Some(vec!["press", "set_value"]),
         );
+        if self.inline_code {
+            t.push(
+                true,
+                1,
+                "AXRow".into(),
+                "Verification code".into(),
+                "987654".into(),
+                Some(vec!["press"]),
+            );
+        }
         if self.inbox {
             t.push(
                 true,
@@ -123,6 +145,7 @@ impl Window for Fake {
                 Some(vec!["set_value"]),
             );
         }
+        t.locate_focus(|element| self.keyboard_focus.get() == Some(*element));
         Ok(t)
     }
     fn same(a: &bool, b: &bool) -> bool {
@@ -133,6 +156,9 @@ impl Window for Fake {
     }
     fn perform(&self, _: Option<&bool>, action: &Action, _: Bounds, _: Mode) -> Result<()> {
         self.calls.set(self.calls.get() + 1);
+        if matches!(action, Action::Key { key: Key::Tab }) && self.keyboard_focus.get().is_some() {
+            self.keyboard_focus.set(Some(true));
+        }
         self.missing_reads.set(self.missing_after_press);
         if self.redraw_frame_on_dispatch {
             self.frame.set(1);
@@ -261,23 +287,19 @@ fn stop_on_lost_access_expiry_or_sensitive_controls() {
 }
 
 #[test]
-fn inbox_toolbar_does_not_block_search_or_opening_an_application_confirmation() {
+fn inbox_controls_are_available_for_the_requested_task_without_changing_modes() {
     let mut s = session(Mode::Background, false);
     s.target.inbox = true;
     let view = s.observe(false).unwrap();
+    assert!(view.get("restricted").is_none());
     assert_eq!(view["nodes"][1]["label"], "Delete");
-    assert_eq!(view["nodes"][1]["enabled"], false);
-    assert_eq!(view["nodes"][1]["actions"], json!([]));
+    assert_eq!(view["nodes"][1]["enabled"], true);
+    assert_eq!(view["nodes"][1]["actions"], json!(["press"]));
     assert_eq!(view["nodes"][2]["actions"], json!(["press"]));
     assert_eq!(view["nodes"][3]["actions"], json!(["set_value"]));
-    let denied = response(s.act(1, Some(2), Action::Press {}));
-    assert_eq!(denied["ok"], false);
-    assert_eq!(denied["fatal"], false);
-    assert_eq!(s.target.calls.get(), 0);
-    s.observe(false).unwrap();
     let found = s
         .act(
-            2,
+            1,
             Some(4),
             Action::SetValue {
                 text: "true".into(),
@@ -285,162 +307,165 @@ fn inbox_toolbar_does_not_block_search_or_opening_an_application_confirmation() 
         )
         .unwrap();
     assert_eq!(found["nodes"][3]["value"], "true");
+    s.act(2, Some(3), Action::Press {}).unwrap();
+    s.act(3, Some(2), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 3);
     assert!(!s.uncertain);
-    s.act(3, Some(3), Action::Press {}).unwrap();
-    assert_eq!(s.target.calls.get(), 2);
-}
-#[test]
-fn sensitive_labels_distinguish_commands_from_context_and_private_input() {
-    use safety::classify;
-    for text in [
-        "Application confirmation",
-        "Deleted items",
-        "Design inspiration",
-        "Phone time",
-        "Payment confirmation received",
-    ] {
-        let expected = if text.starts_with("Payment") {
-            Exposure::Action
-        } else {
-            Exposure::Normal
-        };
-        assert_eq!(classify("AXRow", text, "", &["press"]), expected, "{text}");
-    }
-    for label in [
-        "Delete",
-        "De\u{202e}lete",
-        "CONFIRM order",
-        "Sign-in",
-        "Allow Access",
-        "Send money",
-        "Purchase",
-        "Place order",
-        "Pay now",
-        "Authorize",
-        "Payment",
-    ] {
-        assert_eq!(
-            classify("AXButton", label, "", &["press"]),
-            Exposure::Action,
-            "{label}"
-        );
-        assert_eq!(
-            classify("AXButton", "", label, &[]),
-            Exposure::Action,
-            "{label}"
-        );
-    }
+    // The grant still cannot perform unsupported operations or reuse a ref.
+    assert_eq!(s.act(3, Some(2), Action::Press {}), Err(STALE));
     assert_eq!(
-        classify(
-            "AXButton",
-            &format!("{} Delete", "x".repeat(200)),
-            "",
-            &["press"]
-        ),
-        Exposure::Action
+        s.act(4, Some(2), Action::SetValue { text: "x".into() }),
+        Err(STALE)
     );
-    for role in [
-        "AXSecureTextField",
-        "AXDialog",
-        "AXSystemDialog",
-        "AXSheet",
-        "password text",
-    ] {
-        assert_eq!(classify(role, "", "", &[]), Exposure::Screen, "{role}");
-    }
-    for label in [
-        "Password",
-        "Passcode",
-        "One-time code",
-        "Verification code",
-        "Credit card",
-        "Security code",
-        "Recovery phrase",
-        "Private key",
-    ] {
-        assert_eq!(classify("AXTextField", label, "", &[]), Exposure::Screen);
-        assert_eq!(
-            classify("custom", label, "", &["set_value"]),
-            Exposure::Screen
-        );
-        assert_eq!(classify("AXStaticText", "", label, &[]), Exposure::Redact);
-    }
-    assert_eq!(
-        classify("AXWebArea", "Sign in - Account", "", &[]),
-        Exposure::Screen
-    );
+    s.observe(false).unwrap();
+    assert_eq!(s.act(5, None, Action::Key { key: Key::Tab }), Err(DENIED));
+    assert_eq!(s.target.calls.get(), 3);
 }
 
 #[test]
-fn nested_captions_lock_their_button_and_children_but_leave_siblings_available() {
-    let mut s = session(Mode::Background, true);
-    let mut t = s.target.read().unwrap();
-    for (depth, role, label, actions) in [
-        (1, "AXGroup", "", vec![]),
-        (2, "AXStaticText", "Delete", vec![]),
-        (2, "AXGroup", "One-time code", vec![]),
-        (3, "AXLink", "987654", vec!["press"]),
-        (1, "AXButton", "Child", vec!["press"]),
-        (0, "AXButton", "Search", vec!["press"]),
+fn ordinary_dialogs_titles_commands_and_search_values_do_not_change_capabilities() {
+    let mut s = session(Mode::Foreground, true);
+    let mut tree = s.target.read().unwrap();
+    for (role, label, value, action) in [
+        ("AXWindow", "Sign in · System Settings", "", "scroll"),
+        ("AXWebArea", "Authorize this app", "", "scroll"),
+        ("AXDialog", "Confirm changes", "", "press"),
+        ("dialog", "Save file", "", "press"),
+        ("AXSheet", "Delete draft?", "", "press"),
+        ("AXButton", "Sign in", "", "press"),
+        ("AXButton", "Confirm payment", "", "press"),
+        ("AXButton", "Place order", "", "press"),
+        ("AXButton", "Allow access", "", "press"),
+        ("AXButton", "Send money", "", "press"),
+        ("AXButton", "", "Purchase", "press"),
+        (
+            "AXTextField",
+            "Search mail",
+            "password reset verification code",
+            "set_value",
+        ),
+        ("AXTextField", "Confirm email", "delete", "set_value"),
+        ("AXRow", "Payment confirmation received", "", "press"),
+        ("AXRow", "Private key documentation", "", "press"),
+        ("AXLink", "Forgot password?", "", "press"),
+        (
+            "AXWebArea",
+            "Reset your password: Getting started",
+            "",
+            "scroll",
+        ),
+        ("AXRow", "Error code 404", "", "press"),
+        ("AXRow", "One-time offer", "", "press"),
     ] {
-        t.push(
+        tree.push(
             true,
-            depth,
+            1,
             role.into(),
             label.into(),
-            "".into(),
-            Some(actions),
+            value.into(),
+            Some(vec![action]),
         );
+        assert!(!tree.protected, "{role} {label} {value}");
+        let node = &tree.entries.last().unwrap().0;
+        assert_eq!(node.actions, [action], "{role} {label} {value}");
+        assert_eq!(node.label, label);
+        assert_eq!(node.value, value);
     }
-    let view = s.snapshot(t, true).unwrap();
-    assert!(!view.to_string().contains("987654"));
-    assert_eq!(view["nodes"][6]["actions"], json!(["press"]));
-    for i in 0..6 {
-        assert_eq!(view["nodes"][i]["restricted"], true);
-        assert_eq!(view["nodes"][i]["actions"], json!([]));
+    tree.push(
+        true,
+        2,
+        "AXStaticText".into(),
+        "Delete".into(),
+        "".into(),
+        Some(vec![]),
+    );
+    tree.push(
+        true,
+        1,
+        "AXButton".into(),
+        "Confirm".into(),
+        "".into(),
+        None,
+    );
+    let view = s.snapshot(tree, true).unwrap();
+    assert_eq!(view["image"], "image0");
+    assert!(view.get("restricted").is_none());
+    let nodes = view["nodes"].as_array().unwrap();
+    assert_eq!(nodes[nodes.len() - 3]["actions"], json!(["press"]));
+    assert_eq!(nodes.last().unwrap()["enabled"], false);
+    assert_eq!(nodes.last().unwrap()["actions"], json!([]));
+}
+
+#[test]
+fn secure_roles_and_credential_fields_still_prevent_capture() {
+    for (role, label) in [
+        ("AXSecureTextField", ""),
+        ("password text", "Search"),
+        ("AXSystemDialog", ""),
+        ("AXTextField", "Password"),
+        ("entry", "Verification code"),
+        ("edit", "One-time code"),
+        ("AXTextField", "Security code"),
+        ("AXTextField", "Recovery phrase"),
+        ("custom", "Passcode"),
+    ] {
+        let mut t = session(Mode::Foreground, true).target.read().unwrap();
+        t.push(
+            true,
+            1,
+            role.into(),
+            label.into(),
+            "secret".into(),
+            Some(vec!["set_value"]),
+        );
+        assert!(t.protected, "{role} {label}");
+        assert!(!serde_json::to_string(&t.nodes())
+            .unwrap()
+            .contains("secret"));
     }
 }
 
 #[test]
-fn restricted_views_refuse_forged_references_keys_and_coordinates() {
+fn foreground_inbox_supports_enter_and_visual_input_with_a_fresh_snapshot() {
     let mut s = session(Mode::Foreground, true);
     s.target.inbox = true;
-    for (reference, input) in [
-        (Some(2), Action::Press {}),
-        (Some(2), Action::SetValue { text: "x".into() }),
-        (
-            Some(2),
-            Action::Scroll {
-                direction: Direction::Down,
-            },
-        ),
-        (None, Action::Key { key: Key::Tab }),
-        (None, Action::Click { x: 1, y: 1 }),
-        (None, Action::DoubleClick { x: 1, y: 1 }),
-        (
-            None,
-            Action::Drag {
-                x: 1,
-                y: 1,
-                end_x: 2,
-                end_y: 2,
-            },
-        ),
+    for input in [
+        json!({"action":"key", "key":"enter"}),
+        json!({"action":"key", "key":"tab"}),
+        json!({"action":"click", "x":1, "y":1}),
+        json!({"action":"double_click", "x":1, "y":1}),
+        json!({"action":"drag", "x":1, "y":1, "endX":3, "endY":3}),
     ] {
         let view = s.observe(true).unwrap();
-        assert_eq!(view["restricted"], true);
-        assert_eq!(view["nodes"][1]["restricted"], true);
-        let reply = response(s.act(s.count, reference, input));
-        assert_eq!(reply["pause"], "restricted");
-        assert_eq!(reply["fatal"], false);
-        assert!(s.previous.is_none());
+        assert_eq!(view["image"], "image0");
+        let action: Action = serde_json::from_value(input).unwrap();
+        let count = s.target.calls.get();
+        let result = s.act(s.count, None, action).unwrap();
+        assert_eq!(s.target.calls.get(), count + 1);
+        assert_eq!(result["image"], "image0");
         assert!(!s.uncertain);
     }
-    assert_eq!(s.target.calls.get(), 0);
 }
 
 #[test]
-fn credential_mentions_hide_the_subtree_and_frame_without_blocking_a_sibling() {
+fn tab_moves_focus_without_a_redraw_and_enter_cannot_follow_an_unseen_focus_change() {
+    let mut s = session(Mode::Foreground, false);
+    s.target.inbox = true;
+    s.target.unchanged.set(true);
+    s.target.keyboard_focus.set(Some(false));
+    assert_eq!(s.observe(false).unwrap()["focusedRef"], 1);
+    let moved = s.act(1, None, Action::Key { key: Key::Tab }).unwrap();
+    assert_eq!(moved["focusedRef"], 2);
+    assert!(!s.uncertain);
+    s.target.keyboard_focus.set(Some(false));
+    assert_eq!(s.act(2, None, Action::Key { key: Key::Enter }), Err(STALE));
+    assert_eq!(s.target.calls.get(), 1);
+    s.target.unfocused.set(true);
+    assert!(s.observe(false).unwrap().get("focusedRef").is_none());
+}
+
+#[test]
+fn inline_passcode_hides_the_subtree_and_frame_without_blocking_a_sibling() {
     let mut s = session(Mode::Background, true);
     let mut t = s.target.read().unwrap();
     for (depth, label) in [
@@ -467,6 +492,53 @@ fn credential_mentions_hide_the_subtree_and_frame_without_blocking_a_sibling() {
         assert_eq!(view["nodes"][i]["actions"], json!([]));
     }
     assert_eq!(view["nodes"][3]["actions"], json!(["press"]));
+}
+
+#[test]
+fn a_code_preview_protects_its_value_without_locking_the_rest_of_the_inbox() {
+    let mut s = session(Mode::Foreground, true);
+    s.target.inline_code = true;
+    s.target.inbox = true;
+    let view = s.observe(true).unwrap();
+    assert!(!view.to_string().contains("987654"));
+    assert_eq!(view["nodes"][1]["restricted"], true);
+    assert_eq!(view["nodes"][2]["actions"], json!(["press"]));
+    assert_eq!(s.act(1, Some(2), Action::Press {}), Err(RESTRICTED));
+    s.observe(true).unwrap();
+    assert_eq!(s.act(2, None, Action::Click { x: 1, y: 1 }), Err(NO_FRAME));
+    assert_eq!(s.target.calls.get(), 0);
+    s.observe(true).unwrap();
+    s.act(3, None, Action::Key { key: Key::Tab }).unwrap();
+    s.act(4, Some(4), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 2);
+    assert_eq!(s.target.captures.get(), 0);
+}
+
+#[test]
+fn a_private_title_cannot_disable_every_control_and_a_split_code_stays_private() {
+    let mut s = session(Mode::Foreground, true);
+    let mut tree = s.target.read().unwrap();
+    for (depth, role, label) in [
+        (1, "AXWebArea", "Your verification code is 456789"),
+        (2, "AXGroup", "One-time code"),
+        (3, "AXLink", "123456"),
+        (2, "AXButton", "Search mail"),
+    ] {
+        tree.push(
+            true,
+            depth,
+            role.into(),
+            label.into(),
+            "".into(),
+            Some(vec!["press"]),
+        );
+    }
+    let view = s.snapshot(tree, true).unwrap();
+    for code in ["123456", "456789"] {
+        assert!(!view.to_string().contains(code));
+    }
+    assert_eq!(view["nodes"][4]["actions"], json!(["press"]));
+    assert_eq!(s.target.captures.get(), 0);
 }
 
 #[test]
@@ -977,16 +1049,78 @@ fn user_input_during_delayed_verification_cannot_unlock_control() {
 }
 
 #[test]
-fn delayed_sensitive_controls_block_the_frame_and_any_followup_action() {
+fn opening_a_protected_page_waits_for_local_resume_and_never_replays_the_press() {
     let mut s = session(Mode::Background, true);
     s.observe(true).unwrap();
     s.target.delayed_reads.set(2);
     s.target.sensitive_on_change = true;
-    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(UNCERTAIN));
+    let mut engine = Engine {
+        session: Some(s),
+        ..Engine::default()
+    };
+    let press = |snapshot| Request::Act {
+        snapshot,
+        reference: Some(1),
+        input: Action::Press {},
+    };
+    let pause = response(engine.run(press(1)));
+    assert_eq!(pause["fatal"], false);
+    assert_eq!(pause["pause"], "sensitive");
+    assert_eq!(pause["actionSent"], true);
+    assert!(pause.get("result").is_none());
+    let s = engine.session.as_ref().unwrap();
     assert_eq!(s.target.captures.get(), 1);
     assert!(s.previous.is_none());
-    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(UNCERTAIN));
     assert_eq!(s.target.calls.get(), 1);
+    s.target.secret.set(false);
+    assert_eq!(engine.run(press(1)), Err(DENIED));
+    assert_eq!(
+        engine.run(Request::Observe { screenshot: true }),
+        Err(DENIED)
+    );
+    let fresh = engine.run(Request::Resume {}).unwrap();
+    assert_eq!(fresh["snapshotId"], 2);
+    assert!(fresh.get("image").is_none());
+    assert!(fresh.get("status").is_none());
+    assert_eq!(engine.run(press(1)), Err(STALE));
+    assert_eq!(engine.session.as_ref().unwrap().target.calls.get(), 1);
+    engine.run(press(2)).unwrap();
+    assert_eq!(engine.session.as_ref().unwrap().target.calls.get(), 2);
+}
+
+#[test]
+fn a_private_prompt_cannot_confirm_an_interrupted_press_or_unverified_edit() {
+    for (interrupt, input) in [
+        (true, Action::Press {}),
+        (
+            false,
+            Action::SetValue {
+                text: "true".into(),
+            },
+        ),
+    ] {
+        let mut s = session(Mode::Foreground, true);
+        s.observe(true).unwrap();
+        s.target.delayed_reads.set(1);
+        s.target.interrupt_on_change = interrupt;
+        s.target.sensitive_on_change = true;
+        let mut e = Engine {
+            session: Some(s),
+            ..Engine::default()
+        };
+        let action = Request::Act {
+            snapshot: 1,
+            reference: Some(1),
+            input,
+        };
+        assert_eq!(e.run(action), Err(UNCERTAIN));
+        assert!(!e.suspended);
+        assert_eq!(e.run(Request::Resume {}), Err(DENIED));
+        let s = e.session.as_ref().unwrap();
+        assert_eq!(s.target.captures.get(), 1);
+        assert_eq!(s.target.calls.get(), 1);
+        assert!(s.uncertain);
+    }
 }
 
 #[test]
@@ -1100,13 +1234,28 @@ fn scoped_picker_never_reuses_stale_choices_or_falls_back_to_unfiltered_windows(
 }
 
 #[test]
-fn browsers_are_eligible_but_sensitive_apps_are_not() {
+fn a_page_title_cannot_hide_a_shareable_window() {
+    let mut e = Engine::<Fake>::default();
+    let result = e
+        .run(Request::List {
+            bundle_id: Some("test.help".into()),
+        })
+        .unwrap();
+    assert_eq!(result["appNames"], json!(["Safari"]));
+}
+
+#[test]
+fn only_the_app_identity_can_exclude_a_window_from_the_picker() {
     for app in [
         "com.apple.Safari",
         "Google Chrome",
         "Firefox",
         "msedge",
         "Brave Browser",
+        "System Settings",
+        "com.apple.systempreferences",
+        "Keychain Documentation",
+        "Bitwarden Help",
     ] {
         assert!(!blocked(app), "{app}");
     }
@@ -1114,7 +1263,7 @@ fn browsers_are_eligible_but_sensitive_apps_are_not() {
         "com.cuppet.desktop",
         "1Password",
         "Keychain Access",
-        "System Settings",
+        "com.apple.keychainaccess",
         "SecurityAgent",
     ] {
         assert!(blocked(app), "{app}");

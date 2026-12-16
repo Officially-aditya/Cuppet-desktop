@@ -153,6 +153,7 @@ impl Window for Target {
             let mut all = Vec::new();
             let walker = uia.ControlViewWalker().map_err(|_| LOST)?;
             let desktop = uia.GetRootElement().map_err(|_| LOST)?;
+            let owner = safety::owner_pid();
             let mut child = walker.GetFirstChildElement(&desktop);
             while let Ok(root) = child {
                 child = walker.GetNextSiblingElement(&root);
@@ -170,20 +171,25 @@ impl Window for Target {
                     continue;
                 };
                 let Ok(b) = bounds(hwnd) else { continue };
-                // UIA supplies only a display name here. Keep the self-window
-                // exclusion even when there is no executable identity.
-                if name.is_empty() || blocked(&name.to_string()) {
+                if name.is_empty() || owner == Some(pid as u32) {
                     continue;
                 }
                 let title = format!("{} · PID {} ({}, {})", name, pid, b.x, b.y);
-                all.push(Self {
+                let target = Self {
                     uia: uia.clone(),
                     hwnd,
                     root,
                     pid: pid as u32,
                     title,
                     last: 0,
-                });
+                };
+                // CurrentName is page-controlled in a browser. Use the process
+                // identity instead, including for the self-window check.
+                let app = target.app_name();
+                if app.is_empty() || blocked(&app) {
+                    continue;
+                }
+                all.push(target);
                 if all.len() >= 128 {
                     break;
                 }
@@ -280,6 +286,9 @@ impl Window for Target {
                 self.root.clone(),
                 0,
             )?;
+            if !t.protected {
+                t.locate_focus(|e| e.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool()));
+            }
             Ok(t)
         }
     }
@@ -325,7 +334,7 @@ impl Window for Target {
                     .map_err(|_| DENIED),
                 Action::Focus {} => SetForegroundWindow(self.hwnd).ok().map_err(|_| UNFOCUSED),
                 Action::Key { key } => {
-                    let code = [37, 39, 38, 40, 9, 27, 36, 35][key as usize];
+                    let code = [37, 39, 38, 40, 9, 27, 36, 35, 13][key as usize];
                     let mut info = GUITHREADINFO {
                         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
                         ..Default::default()

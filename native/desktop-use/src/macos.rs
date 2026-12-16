@@ -334,27 +334,20 @@ impl Target {
             return Err(WINDOW_PENDING);
         }
         let subrole = e.label("AXSubrole");
-        // AppKit can report AXDialog on the original standard window when
-        // the entire app is hidden. This exception is only for that retained
-        // root with the same WindowServer ID. Still inspect every descendant.
-        let hidden_root = d == 0
-            && role == "AXWindow"
-            && subrole == "AXDialog"
-            // NSRunningApplication's cached flag can lag in this pipe loop.
-            && self.ax.attr("AXHidden").is_some_and(|v| unsafe { v.0 == kCFBooleanTrue })
-            && self.selected_id.is_some_and(|id| e.window_id() == Ok(id));
-        if (!hidden_root && sensitive(&subrole)) || matches!(role.as_str(), "AXSheet" | "AXDialog")
+        let mut name = e.label("AXTitle");
+        let description = e.label("AXDescription");
+        if safety::protected_role(&role)
+            || safety::protected_role(&subrole)
+            || safety::credential_input(&role, &name, false)
+            || safety::credential_input(&role, &description, false)
         {
             t.protected = true;
             return Ok(());
         }
-        let mut name = e.label("AXTitle");
-        let description = e.label("AXDescription");
         if name.is_empty() {
             name = description;
-        } else if sensitive(&description) && description != name {
-            // WebKit can expose an innocuous title alongside the actual
-            // action or field name. Check both before clipping the label.
+        } else if !description.is_empty() && description != name {
+            // WebKit can put an accessible name in either attribute.
             name.push(' ');
             name.push_str(&description);
         }
@@ -440,10 +433,12 @@ impl Target {
                 return Err(DENIED);
             }
             let hit = Handle::owned(r).ok_or(LOST)?;
+            let role = hit.label("AXRole");
             if !hit.belongs_to(&self.window)
-                || sensitive(&hit.label("AXSubrole"))
-                || sensitive(&hit.label("AXTitle"))
-                || sensitive(&hit.label("AXDescription"))
+                || safety::protected_role(&role)
+                || safety::protected_role(&hit.label("AXSubrole"))
+                || safety::credential_input(&role, &hit.label("AXTitle"), false)
+                || safety::credential_input(&role, &hit.label("AXDescription"), false)
             {
                 return Err(DENIED);
             }
@@ -500,6 +495,7 @@ impl Target {
             ),
             None => NSWorkspace::sharedWorkspace().runningApplications(),
         };
+        let owner = safety::owner_pid();
         for app in apps.iter() {
             let pid = app.processIdentifier();
             let id = app
@@ -521,7 +517,8 @@ impl Target {
                 || id.is_empty()
                 || blocked(&id)
                 || blocked(&name)
-                || name == "Electron"
+                || owner == Some(pid as u32)
+                || (owner.is_none() && name == "Electron")
             {
                 continue;
             }
@@ -593,10 +590,7 @@ impl Window for Target {
         self.guard()
     }
     fn guard(&self) -> Result<()> {
-        if !unsafe { AXIsProcessTrusted() }
-            || self.app.isTerminated()
-            || protected_title(&self.window.label("AXTitle"))
-        {
+        if !unsafe { AXIsProcessTrusted() } || self.app.isTerminated() {
             return Err(LOST);
         }
         let pid = self.app.processIdentifier();
@@ -643,6 +637,11 @@ impl Window for Target {
     fn read(&self) -> Result<Tree<Handle>> {
         let mut t = Tree::new(self.window.bounds().map_err(|_| WINDOW_BOUNDS)?);
         self.walk(&mut t, self.window.clone(), 0)?;
+        if !t.protected && self.is_focused() {
+            if let Some(focus) = self.ax.attr("AXFocusedUIElement") {
+                t.locate_focus(|e| e.same(&focus));
+            }
+        }
         Ok(t)
     }
     fn perform(&self, e: Option<&Handle>, a: &Action, b: Bounds, mode: Mode) -> Result<()> {
@@ -680,7 +679,7 @@ impl Window for Target {
         match *a {
             Action::Focus {} => self.focus().map_err(|_| UNFOCUSED),
             Action::Key { key } => unsafe {
-                let code = [123, 124, 126, 125, 48, 53, 115, 119][key as usize];
+                let code = [123, 124, 126, 125, 48, 53, 115, 119, 36][key as usize];
                 for down in [true, false] {
                     let event = Handle::owned(CGEventCreateKeyboardEvent(null_mut(), code, down))
                         .ok_or(DENIED)?;

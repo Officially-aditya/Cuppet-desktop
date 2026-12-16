@@ -15,7 +15,7 @@ const actionFields = {
   double_click: ['x', 'y'],
   drag: ['x', 'y', 'endX', 'endY'],
 };
-const navigationKeys = ['left', 'right', 'up', 'down', 'tab', 'escape', 'home', 'end'];
+export const desktopKeys = Object.freeze(['left', 'right', 'up', 'down', 'tab', 'escape', 'home', 'end', 'enter']);
 const maxControlRef = 256; // LIMIT in native/desktop-use/src/main.rs
 
 export function desktopActionError(args, frame) {
@@ -31,7 +31,7 @@ export function desktopActionError(args, frame) {
   if (action === 'set_value' && (typeof text !== 'string' || /[\p{Cc}\p{Cs}]/u.test(text) || new TextEncoder().encode(text).length > 2048))
     return 'Provide valid Unicode text without control characters, up to 2048 UTF-8 bytes.';
   if (action === 'scroll' && !['up', 'down'].includes(args.direction)) return 'Use direction up or down.';
-  if (action === 'key' && !navigationKeys.includes(args.key)) return 'Set key to one of ' + navigationKeys.join(', ') + '.';
+  if (action === 'key' && !desktopKeys.includes(args.key)) return 'Set key to one of ' + desktopKeys.join(', ') + '.';
   if (fields.includes('x')) {
     const inBounds = (x, y) => Number.isInteger(x) && x >= 0 && x <= 0xffffffff &&
       Number.isInteger(y) && y >= 0 && y <= 0xffffffff &&

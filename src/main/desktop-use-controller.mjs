@@ -24,7 +24,12 @@ export class DesktopPipe {
   #data = '';
   #closed = false;
   constructor(binary, onExit) {
-    const child = (this.#child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }));
+    const child = (this.#child = spawn(binary, [], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+      // Development builds can share an executable name with other Electron apps.
+      env: { ...process.env, CUPPET_DESKTOP_OWNER_PID: String(process.pid) },
+    }));
     const died = () => {
       if (this.#closed) return;
       this.close();
@@ -276,9 +281,9 @@ export class DesktopController {
           '',
           'For this message only, the provider can read window text' +
             (screenshots ? ' and receive screenshots' : '') +
-            (mode === 'observe' ? '.' : ' and operate this window. Actions can change data.'),
+            (mode === 'observe' ? '.' : ' and operate this window. It can send, delete and confirm purchases without another Cuppet prompt.'),
           'For a browser, this includes other tabs in the window and any signed-in pages opened here. Use a separate window without private tabs.',
-          'Provider logs and replies may include shared content. Stop before handling secrets or sensitive confirmations.',
+          'Provider logs and replies may include shared content. Stop before entering secrets.',
           '',
           'Choose Stop sharing in Cuppet or press ' + STOP_KEY + ' from any app.',
         ].join('\n'),
@@ -313,14 +318,15 @@ export class DesktopController {
       type: 'warning',
       signal: a.prompt.signal,
       title: 'Desktop Use paused',
-      message: 'A sensitive control or dialog appeared',
+      message: 'A protected field or system prompt appeared',
       detail: [
         a.appName || 'The shared window',
         '',
+        ...(a.sentBeforePause ? ['An action was sent. Check its effect before you resume. Cuppet won’t repeat it.'] : []),
         'Sharing is paused. Handle any sensitive step privately and close the prompt. Never put passwords or security codes in chat.',
         '',
         'When this window is safe to share again, choose Resume sharing. Cuppet will check the same window once and share a fresh view with ' + a.providerID + ' under the original permissions.',
-        'If the sensitive screen remains, sharing will stop. Cuppet won’t repeat an action.',
+        'If the protected screen remains, sharing will stop.',
       ].join('\n'),
       buttons: ['Stop sharing', 'Resume sharing'],
       defaultId: 0,
@@ -391,9 +397,11 @@ export class DesktopController {
       a.uncertain ||= reply.ok && reply.result?.status === 'unconfirmed';
       if (reply.pause === 'sensitive') {
         if (a.uncertain || reply.ok !== false || reply.fatal !== false) return this.stop(a);
+        a.sentBeforePause = reply.actionSent === true;
+        if (a.sentBeforePause && event.request.op !== 'act') return this.stop(a);
         a.handoff = 'pending';
-        // No native content, screenshots or error text leave this process.
-        reply = { ok: false, fatal: false, pause: 'sensitive' };
+        // Preserve only whether input was sent. Never forward private content.
+        reply = { ok: false, fatal: false, pause: 'sensitive', ...(a.sentBeforePause && { actionSent: true }) };
       }
       a.windowPaused = reply.ok === false && reply.fatal === false && reply.pause === 'window';
       const accepted = await this.request('desktop.respond', { token: a.token, requestId: event.requestId, reply });

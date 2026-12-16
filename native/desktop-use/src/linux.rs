@@ -143,7 +143,7 @@ impl Object {
             if role.is_empty() {
                 return Err(LOST);
             }
-            if sensitive(&role) || role == "dialog" {
+            if safety::protected_role(&role) {
                 t.protected = true;
                 return Ok(());
             }
@@ -335,9 +335,10 @@ impl super::Window for Target {
             }
             let desktop = Object::owned(atspi_get_desktop(0))?;
             let mut all = vec![];
+            let owner = safety::owner_pid();
             for app in desktop.children() {
                 let pid = app.pid();
-                if pid == 0 || blocked(&app.name()) {
+                if pid == 0 || owner == Some(pid) || blocked(&app.name()) {
                     continue;
                 }
                 for win in app.children() {
@@ -421,6 +422,9 @@ impl super::Window for Target {
     fn read(&self) -> Result<Tree<Object>> {
         let mut t = Tree::new(self.win.bounds()?);
         self.win.walk(&mut t, 0)?;
+        if !t.protected {
+            t.locate_focus(|e| e.state(12)); // AT-SPI STATE_FOCUSED
+        }
         Ok(t)
     }
     fn perform(&self, e: Option<&Object>, action: &Action, b: Bounds, mode: Mode) -> Result<()> {
@@ -489,7 +493,7 @@ impl super::Window for Target {
                 }
                 Action::Key { key } => {
                     let sym = [
-                        0xff51, 0xff53, 0xff52, 0xff54, 0xff09, 0xff1b, 0xff50, 0xff57,
+                        0xff51, 0xff53, 0xff52, 0xff54, 0xff09, 0xff1b, 0xff50, 0xff57, 0xff0d,
                     ][key as usize];
                     let first = c.conn.setup().min_keycode;
                     let map = c

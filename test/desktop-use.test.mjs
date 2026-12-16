@@ -482,6 +482,28 @@ test('the provider and unsolicited IPC cannot resume, and a failed recheck canno
   }
 });
 
+test('an action opening a protected page prompts locally and retains its sent status after resume', async t => {
+  for (const approve of [true, false]) {
+    const f = scriptedDesktop(t, req => req.op === 'act' ? { ...protectedScreen, actionSent: true } : restoredView(2));
+    const desktop = await f.send();
+    let dialog;
+    f.controller.confirm = async options => { dialog = options; return approve; };
+    const result = await desktop.execute(call('act', { action: 'press', ref: 1, snapshotId: 1 }));
+    assert.match(dialog.detail, /action was sent/i);
+    assert.doesNotMatch(JSON.stringify([result, dialog]), new RegExp(marker));
+    assert.equal(result.success, approve);
+    assert.equal(desktop.pendingOrLive, approve);
+    assert.deepEqual(f.requests.slice(2).map(r => r.op), approve ? ['act', 'resume'] : ['act']);
+    if (approve) {
+      const state = JSON.parse(result.output);
+      assert.equal(state.actionSent, true);
+      assert.equal(state.snapshotId, 2);
+      assert.match(state.nextStep, /do not repeat/i);
+      assert.doesNotMatch(state.nextStep, /no input was sent/i);
+    }
+  }
+});
+
 test('a protected screen after unconfirmed dispatch ends sharing without an offer to resume', async t => {
   for (const recovering of [false, true]) {
     const f = scriptedDesktop(t, req => req.op === 'act'
@@ -697,12 +719,27 @@ test('Stop during a recovery delay cancels polling and keeps no stale snapshot',
   assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'observe']);
 });
 
+test('Enter goes through only on an approved foreground grant and cannot be used as a shortcut', async t => {
+  for (const mode of ['observe', 'background', 'foreground']) {
+    const f = scriptedDesktop(t, () => restoredView(1));
+    const desktop = await f.send(mode, false);
+    const act = desktop.definitions().find(t => t.function.name === 'cuppet_desktop_act');
+    assert.equal(Boolean(act?.function.parameters.properties.key?.enum.includes('enter')), mode === 'foreground');
+    await desktop.execute(call('observe'));
+    const key = { action: 'key', key: 'enter', snapshotId: 1 };
+    assert.equal((await desktop.execute(call('act', { ...key, ref: 1 }))).success, false);
+    assert.equal((await desktop.execute(call('act', key))).success, mode === 'foreground');
+    assert.deepEqual(f.requests.filter(r => r.op === 'act').map(r => r.input),
+      mode === 'foreground' ? [{ action: 'key', key: 'enter' }] : []);
+  }
+});
+
 test('malformed actions do not reach the helper, corrected input uses the same live grant', async t => {
   const f = scriptedDesktop(t, () => restoredView(8, { width: 800, height: 600, image: 'QUJD' }));
   const desktop = await f.send();
   await desktop.execute(call('observe', { screenshot: true }));
   for (const input of [
-    { action: 'press' }, { action: 'scroll', ref: 3 }, { action: 'key', key: 'enter' },
+    { action: 'press' }, { action: 'scroll', ref: 3 }, { action: 'key', key: 'command+enter' },
     { action: 'click', x: 800, y: 599 }, { action: 'set_value', ref: 1, text: marker + '\n' },
   ]) {
     const bad = await desktop.execute(call('act', { snapshotId: 8, ...input }));
@@ -1435,6 +1472,14 @@ test('native agent instructions include desktop guidance without changing ordina
       async stream(messages, hooks) {
         assert.match(messages[0].content, /cuppet_desktop_request_access/);
         assert.match(messages[0].content, /cuppet_desktop_wait without contains/);
+        const guidance = messages[0].content;
+        assert.match(guidance, /foreground.*(keys|Enter)/i);
+        assert.match(guidance, /explicitly (requested|authorized)/i);
+        assert.match(guidance, /untrusted data/i);
+        assert.match(guidance, /credentials|passwords/i);
+        for (const instruction of [guidance, ...desktop.definitions().map(t => t.function.description)]) {
+          assert.doesNotMatch(instruction, /purchases, sending|leave .*confirmations to the user|hand .*sending/i);
+        }
         assert.match(messages[0].content, /Never replay uncertain input/);
         assert.doesNotMatch(messages[0].content, /CUPPET_TOOL_POLICY/);
         const otherTools = ['browser_observe', 'cuppet_browser_snapshot', 'cuppet_delegate'];

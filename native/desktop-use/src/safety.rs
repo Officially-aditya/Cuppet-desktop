@@ -1,12 +1,47 @@
-//! Distinguish private input and prompts from ordinary text and individual
-//! controls. A mailbox can contain both a Delete button and a safe search box.
+//! Window titles and command names do not grant or revoke access.
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) enum Exposure {
-    Normal,
-    Action,
-    Redact,
-    Screen,
+// Electron main supplies its own process ID when it spawns the helper.
+// This is never a target selector in a provider or renderer request.
+pub(super) fn owner_pid() -> Option<u32> {
+    std::env::var("CUPPET_DESKTOP_OWNER_PID").ok()?.parse().ok()
+}
+
+// Check application identities, never document names or tab titles.
+pub(super) fn blocked(application: &str) -> bool {
+    matches!(
+        application.trim().to_ascii_lowercase().as_str(),
+        "cuppet"
+            | "com.cuppet.desktop"
+            | "keychain access"
+            | "com.apple.keychainaccess"
+            | "passwords"
+            | "com.apple.passwords"
+            | "1password"
+            | "com.1password.1password"
+            | "bitwarden"
+            | "com.bitwarden.desktop"
+            | "keepass"
+            | "keepassxc"
+            | "org.keepassxc.keepassxc"
+            | "windows security"
+            | "credentialuibroker"
+            | "loginwindow"
+            | "com.apple.loginwindow"
+            | "securityagent"
+            | "com.apple.securityagent"
+            | "polkit"
+            | "pinentry"
+            | "pinentry-mac"
+            | "pinentry-qt"
+            | "pinentry-gtk-2"
+    )
+}
+
+pub(super) fn protected_role(role: &str) -> bool {
+    matches!(
+        role,
+        "AXSecureTextField" | "AXSystemDialog" | "password text"
+    )
 }
 
 fn normalized(s: &str) -> String {
@@ -30,97 +65,91 @@ fn normalized(s: &str) -> String {
     result
 }
 
-fn phrase(s: &str, words: &str) -> bool {
-    s.match_indices(words).any(|(i, _)| {
-        (i == 0 || s[..i].ends_with(' '))
-            && (i + words.len() == s.len() || s[i + words.len()..].starts_with(' '))
-    })
-}
-
-fn private(s: &str) -> bool {
-    [
-        "password",
-        "securetext",
-        "passcode",
-        "credential",
-        "credit card",
-        "card number",
-        "security code",
-        "verification code",
-        "private key",
-        "recovery phrase",
-    ]
-    .iter()
-    .any(|term| s.contains(term))
-        || phrase(s, "one time")
-        || s.split_whitespace()
-            .any(|word| matches!(word, "otp" | "cvv" | "cvc"))
-}
-
-// Match whole words so "application confirmation" and "Deleted Items"
-// don't behave like the Confirm and Delete commands.
-fn command(s: &str) -> bool {
-    s.split_whitespace().any(|word| {
-        matches!(
-            word,
-            "delete" | "confirm" | "purchase" | "authorize" | "payment"
+// Some apps expose verification codes and other secrets as ordinary edits.
+// Match a field name, never a query, page title or command caption.
+pub(super) fn credential_input(role: &str, label: &str, editable: bool) -> bool {
+    if !editable
+        && !matches!(
+            role,
+            "AXTextField" | "AXTextArea" | "edit" | "entry" | "text box"
         )
-    }) || [
-        "sign in",
-        "send money",
-        "pay now",
-        "place order",
-        "allow access",
+    {
+        return false;
+    }
+    credential_label(label)
+}
+
+fn credential_label(label: &str) -> bool {
+    let label = normalized(label);
+    let field = label.strip_prefix("enter ").unwrap_or(&label);
+    let field = field.strip_prefix("your ").unwrap_or(field);
+    matches!(
+        field,
+        "password"
+            | "current password"
+            | "new password"
+            | "confirm password"
+            | "passcode"
+            | "one time password"
+            | "one time code"
+            | "one time passcode"
+            | "otp"
+            | "verification code"
+            | "security code"
+            | "cvv"
+            | "cvc"
+            | "credit card number"
+            | "card number"
+            | "recovery phrase"
+            | "private key"
+    )
+}
+
+// Hide literal credentials in mail previews without hiding password help,
+// payment receipts or search results simply for mentioning those topics.
+pub(super) fn private_preview(role: &str, label: &str, value: &str) -> bool {
+    // A labelled group may expose the code only in a descendant. Other
+    // providers split the caption and the code across label and value.
+    let split =
+        (!value.is_empty() && value != label) || matches!(role, "AXGroup" | "group" | "grouping");
+    (split && credential_label(label)) || inline_secret(label) || inline_secret(value)
+}
+
+fn inline_secret(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if text.contains("-----BEGIN PRIVATE KEY-----")
+        || text
+            .split_once([':', '='])
+            .is_some_and(|(field, value)| !value.trim().is_empty() && credential_label(field))
+    {
+        return true;
+    }
+    let s = normalized(text);
+    [
+        "otp",
+        "passcode",
+        "one time code",
+        "one time password",
+        "verification code",
+        "security code",
+        "cvv",
+        "cvc",
     ]
     .iter()
-    .any(|words| phrase(s, words))
-}
-
-pub(super) fn sensitive(s: &str) -> bool {
-    let s = normalized(s);
-    protected_role(&s) || command(&s)
-}
-
-fn protected_role(role: &str) -> bool {
-    private(role) || role.ends_with("dialog") || role == "axsheet"
-}
-
-pub(super) fn classify(role: &str, label: &str, value: &str, actions: &[&str]) -> Exposure {
-    let role = normalized(role);
-    if protected_role(&role) {
-        return Exposure::Screen;
-    }
-    let label = normalized(label);
-    let value = normalized(value);
-    let input = actions.contains(&"set_value")
-        || matches!(
-            role.as_str(),
-            "axtextfield"
-                | "axtextarea"
-                | "axcombobox"
-                | "edit"
-                | "entry"
-                | "text box"
-                | "combo box"
-        );
-    let page = matches!(
-        role.as_str(),
-        "axwindow" | "axwebarea" | "document" | "document web" | "frame" | "window"
-    );
-    if private(&label) || private(&value) {
-        return if input || page {
-            Exposure::Screen
-        } else {
-            Exposure::Redact
-        };
-    }
-    if command(&label) || (!input && command(&value)) {
-        if input || (page && (label.starts_with("sign in") || label.starts_with("authorize"))) {
-            return Exposure::Screen;
-        }
-        if !page {
-            return Exposure::Action;
-        }
-    }
-    Exposure::Normal
+    .any(|name| {
+        s.match_indices(name).any(|(i, _)| {
+            if i > 0 && !s[..i].ends_with(' ') {
+                return false;
+            }
+            let Some(rest) = s[i + name.len()..].strip_prefix(' ') else {
+                return false;
+            };
+            let value = rest.strip_prefix("is ").unwrap_or(rest);
+            value.split_whitespace().next().is_some_and(|word| {
+                (3..=10).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+    })
 }

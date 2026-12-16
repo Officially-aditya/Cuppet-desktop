@@ -9,7 +9,7 @@ const actions = [
   { action: 'scroll', ref: 7, direction: 'up' },
   { action: 'scroll', ref: 7, direction: 'down' },
   { action: 'focus' },
-  ...['left', 'right', 'up', 'down', 'tab', 'escape', 'home', 'end'].map(key => ({ action: 'key', key })),
+  ...['left', 'right', 'up', 'down', 'tab', 'escape', 'home', 'end', 'enter'].map(key => ({ action: 'key', key })),
   { action: 'click', x: 0, y: 0 },
   { action: 'double_click', x: 319, y: 199 },
   { action: 'drag', x: 0, y: 199, endX: 319, endY: 0 },

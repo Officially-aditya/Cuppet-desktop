@@ -20,7 +20,7 @@ const focusOnly = process.argv.includes('--focus-only');
 const inboxOnly = process.argv.includes('--inbox-only');
 const root = process.argv.slice(2).find(arg => !arg.startsWith('--')) || fileURLToPath(new URL('../vendor/', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'desktop-stress-'));
-const title = 'Fixture ' + randomUUID();
+const title = (inboxOnly ? 'Keychain help · System Settings ' : 'Fixture ') + randomUUID();
 const bundleId = 'test.framecheck.' + randomUUID();
 const bundle = join(dir, 'FrameCheck.app');
 const signal = (name) => writeFileSync(join(dir, name), '');
@@ -365,54 +365,60 @@ async function checkInbox(screenshots) {
     assert.ok(windows[0].startsWith('FrameCheck · ' + bundleId + ' · ') && windows[0].endsWith(' · ' + title));
     await request({ op: 'grant', index: 0, mode: 'foreground', screenshots });
     const observeInbox = { op: 'observe', screenshot: screenshots };
-    const inbox = await request(observeInbox);
-    assert.equal(inbox.restricted, true);
+    // WebKit may publish its remote children after the AppKit window.
+    // Wait for the complete fixture before issuing the first action.
+    let inbox = await request(observeInbox);
+    const loaded = view => view.nodes.some(n => n.label.includes('Delete permanently'));
+    for (let i = 0; i < 20 && !loaded(inbox); i++) {
+      await sleep(100);
+      inbox = await request(observeInbox);
+    }
+    assert.ok(loaded(inbox), 'WebKit dialog did not load');
+    assert.ok(!inbox.restricted);
     assert.ok(inbox.nodes.some(n => n.label === 'Application confirmation' || n.value === 'Application confirmation'));
-    const remove = inbox.nodes.find(n => n.label === 'Delete');
-    assert.ok(remove, 'Missing Delete button');
-    assert.equal(remove.enabled, false);
-    assert.deepEqual(remove.actions, []);
-    const blocked = await pipe.request(act(inbox, remove, { action: 'press' }));
-    assert.equal(blocked.ok, false);
-    assert.equal(blocked.fatal, false);
-    assert.equal(blocked.pause, 'restricted');
-
-    // A rejected action invalidates its snapshot. Continue in the same grant.
-    const fresh = await request(observeInbox);
-    const field = fresh.nodes.find(n => n.label === 'Search mail' && n.actions.includes('set_value'));
+    const field = inbox.nodes.find(n => n.label === 'Search mail' && n.actions.includes('set_value'));
     assert.ok(field, 'Missing editable search field');
-    const edited = await request(act(fresh, field, { action: 'set_value', text: 'project' }));
-    assert.ok(edited.nodes.some(n => n.label === 'Search mail' && n.value === 'project'));
-    const search = edited.nodes.find(n => n.label === 'Search' && n.actions.includes('press'));
-    assert.ok(search, 'Missing Search button');
-    const searched = await request(act(edited, search, { action: 'press' }));
-    assert.ok(searched.nodes.some(n => n.label === 'Results for project'));
-    assert.ok(!existsSync(join(dir, 'delete-pressed')), 'Delete reached the fixture');
-    const webDelete = searched.nodes.find(n => n.label.includes('Delete permanently'));
-    assert.ok(webDelete?.restricted && !webDelete.actions.length, 'WebKit Delete must be restricted');
+    const edited = await request(act(inbox, field, { action: 'set_value', text: 'payment confirmation' }));
+    assert.ok(edited.nodes.some(n => n.label === 'Search mail' && n.value === 'payment confirmation'));
+    const searched = await request({ op: 'act', snapshotId: edited.snapshotId, input: { action: 'key', key: 'enter' } });
+    assert.ok(searched.nodes.some(n => n.label === 'Results for payment confirmation'), 'Enter must submit the search');
     const subject = searched.nodes.find(n => n.label === 'Open application confirmation' && n.actions.includes('press'));
     assert.ok(subject, 'Missing WebKit message button');
     const opened = await request(act(searched, subject, { action: 'press' }));
     assert.ok(opened.nodes.some(n => n.label === 'Application received'));
+    assert.ok(!existsSync(join(dir, 'delete-pressed')), 'Searching must not activate another control');
+
+    // These buttons only change labels inside the disposable local fixture.
+    const webDelete = opened.nodes.find(n => n.label.includes('Delete permanently'));
+    assert.ok(webDelete?.actions.includes('press'), 'Missing WebKit dialog action');
+    const removed = await request(act(opened, webDelete, { action: 'press' }));
+    assert.ok(removed.nodes.some(n => n.label.includes('Removed draft')));
+    const remove = removed.nodes.find(n => n.label === 'Delete' && n.actions.includes('press'));
+    assert.ok(remove, 'Missing AppKit Delete button');
+    const deleted = await request(act(removed, remove, { action: 'press' }));
+    assert.ok(deleted.nodes.some(n => n.label === 'Draft deleted'));
+    assert.ok(existsSync(join(dir, 'delete-pressed')));
+    const signIn = deleted.nodes.find(n => n.label === 'Sign in' && n.actions.includes('press'));
+    assert.ok(signIn, 'Missing Sign in button');
 
     const checkProtected = async payload => {
       const response = await pipe.request(payload);
       assert.equal(response.ok, false);
       assert.equal(response.fatal, payload.op === 'resume');
-      if (payload.op === 'observe') assert.equal(response.pause, 'sensitive');
-      assert.match(response.error, /sensitive|protected|secure/i);
+      if (payload.op !== 'resume') assert.equal(response.pause, 'sensitive');
+      if (payload.op === 'act') assert.equal(response.actionSent, true);
+      else assert.match(response.error, /sensitive|protected|secure/i);
       assert.ok(!('result' in response || 'nodes' in response || 'image' in response), 'Secure view leaked a snapshot');
       assert.ok(!JSON.stringify(response).includes('fixture-secret-value'), 'Secure field value leaked');
     };
-    signal('add-secure');
+    await checkProtected(act(deleted, signIn, { action: 'press' }));
     await waitForFixture('secure-ready');
-    await checkProtected(observeInbox);
     signal('clear-secure');
     await waitForFixture('cleared');
     const resumed = await request({ op: 'resume' });
-    assert.equal(resumed.snapshotId, opened.snapshotId + 1);
+    assert.equal(resumed.snapshotId, deleted.snapshotId + 1);
     assert.ok(!('image' in resumed));
-    assert.ok(resumed.nodes.some(n => n.label === 'Results for project'));
+    assert.ok(resumed.nodes.some(n => n.label === 'Results for payment confirmation'));
     assert.ok(!JSON.stringify(resumed).includes('fixture-secret-value'));
 
     // This time the secure field stays present across the one allowed recheck.
@@ -420,7 +426,7 @@ async function checkInbox(screenshots) {
     await waitForFixture('restored');
     await checkProtected(observeInbox);
     await checkProtected({ op: 'resume' });
-    console.log('Verified inbox search, WebKit message opening, disabled Delete controls, private handoff and stop on a still-protected resume.');
+    console.log('Verified Enter search, WebKit dialog and AppKit button actions, sign-in handoff and stop on a still-protected resume.');
   } finally {
     pipe.close();
   }
