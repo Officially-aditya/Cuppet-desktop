@@ -304,6 +304,39 @@ export class DesktopController {
     a.observeOnly = mode === 'observe';
     this.notify(this.state());
   }
+  async #handoff(a) {
+    // Keep the native lock and the original grant deadline while the local
+    // user works. A duplicate request cannot consume the same approval.
+    a.handoff = 'confirming';
+    a.handoffTimer = setTimeout(() => this.stop(a), 120_000);
+    const resume = await this.confirm({
+      type: 'warning',
+      signal: a.prompt.signal,
+      title: 'Desktop Use paused',
+      message: 'A sensitive control or dialog appeared',
+      detail: [
+        a.appName || 'The shared window',
+        '',
+        'Sharing is paused. Handle any sensitive step privately and close the prompt. Never put passwords or security codes in chat.',
+        '',
+        'When this window is safe to share again, choose Resume sharing. Cuppet will check the same window once and share a fresh view with ' + a.providerID + ' under the original permissions.',
+        'If the sensitive screen remains, sharing will stop. Cuppet won’t repeat an action.',
+      ].join('\n'),
+      buttons: ['Stop sharing', 'Resume sharing'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (this.#active !== a || resume !== true) throw stopped();
+    const { mode } = await this.request('session.mode.get', { sessionId: a.sessionId });
+    if (this.#active !== a || mode !== 'build') throw stopped();
+    clearTimeout(a.handoffTimer);
+    const reply = await a.pipe.request({ op: 'resume' });
+    if (!reply.ok || !Number.isInteger(reply.result?.snapshotId) || !Array.isArray(reply.result.nodes) ||
+        reply.result.image != null || reply.result.status === 'unconfirmed') throw stopped();
+    a.handoff = null;
+    return reply;
+  }
   async handle(event) {
     if (event.type === 'desktop.request' && event.request?.op === 'access') return this.#access(event);
     const a = this.#active;
@@ -317,7 +350,9 @@ export class DesktopController {
       event.type !== 'desktop.request' ||
       event.sessionId !== a.sessionId ||
       event.providerID !== a.providerID ||
-      !['act', 'observe', 'restore'].includes(event.request?.op)
+      (a.handoff
+        ? a.handoff !== 'pending' || event.request?.op !== 'handoff'
+        : !['act', 'observe', 'restore'].includes(event.request?.op))
     )
       return this.stop(a);
     try {
@@ -351,8 +386,15 @@ export class DesktopController {
         if (!accepted) this.stop(a);
         return;
       }
-      const reply = await a.pipe.request(event.request);
+      let reply = event.request.op === 'handoff' ? await this.#handoff(a) : await a.pipe.request(event.request);
       if (this.#active !== a) return;
+      a.uncertain ||= reply.ok && reply.result?.status === 'unconfirmed';
+      if (reply.pause === 'sensitive') {
+        if (a.uncertain || reply.ok !== false || reply.fatal !== false) return this.stop(a);
+        a.handoff = 'pending';
+        // No native content, screenshots or error text leave this process.
+        reply = { ok: false, fatal: false, pause: 'sensitive' };
+      }
       a.windowPaused = reply.ok === false && reply.fatal === false && reply.pause === 'window';
       const accepted = await this.request('desktop.respond', { token: a.token, requestId: event.requestId, reply });
       if (!accepted || reply.fatal) this.stop(a);
@@ -367,6 +409,7 @@ export class DesktopController {
     if (!a || this.#active !== a) return;
     this.#active = null;
     clearTimeout(a.timer);
+    clearTimeout(a.handoffTimer);
     a.prompt?.abort();
     a.pipe?.close();
     if (a.registered) this.shortcut.unregister(STOP_KEY);

@@ -7,8 +7,10 @@ const integer = { type: 'integer', minimum: 1 };
 const coordinate = { type: 'integer', minimum: 0 };
 const screenshot = { type: 'boolean', description: 'Include the selected window as an image.' };
 const failure = (output = 'Invalid desktop arguments.') => ({ success: false, output, paths: [], mutation: false });
-const pauses = new Set(['focus', 'input', 'stale', 'frame', 'window']);
+// Sensitive screens require a local handoff. Never put them in the retry loop.
+const pauses = new Set(['focus', 'input', 'stale', 'frame', 'window', 'restricted']);
 const paused = reply => reply?.ok === false && reply.fatal === false && pauses.has(reply.pause);
+const containsText = (view, text) => view.nodes.some(n => [n.label, n.value].some(s => s?.includes(text)));
 const recoveryMs = 6000;
 const handBack = 'The previous action was sent but its effect is uncertain. Do not repeat it. Hand back to the user. Further actions are blocked. You can still inspect the shared window.';
 function sharedMode(mode, images) {
@@ -18,14 +20,26 @@ function sharedMode(mode, images) {
   return 'Window still shared in ' + mode + ' mode. ' + controls + (images ? '' : ' Screenshots are off.') +
     ' Use cuppet_desktop_observe. Do not request access again.';
 }
-function recoveryState(reply, pause, mode, uncertain, matched) {
+function recoveryState(reply, pause, mode, uncertain, matched, resumed) {
   if (uncertain) return { status: 'unconfirmed', actionSent: true, nextStep: handBack };
   const unfocused = reply.result?.focused === false;
-  const resume = mode === 'background'
+  const restricted = reply.result?.restricted || pause?.pause === 'restricted';
+  const resume = restricted
+    ? 'Leave restricted controls to the user. ' + (mode === 'observe' ? 'Inspect only.'
+      : 'Use only unrelated enabled controls by reference. Do not use keys or pointer input.')
+    : mode === 'background'
     ? 'Continue with press, set_value or scroll on the current controls without taking focus.'
     : mode === 'foreground' && unfocused
       ? 'Keep inspecting the window. For input, use focus with this snapshotId only when the user is idle, then observe again.'
       : 'Continue from the latest snapshot. Use only the controls and permissions available here.';
+  if (resumed) {
+    return {
+      ...(pause && { status: 'paused', reason: 'sensitive', actionSent: false }),
+      ...(matched !== undefined && { matched }),
+      nextStep: (pause ? 'No input was sent. Do not repeat the interrupted action. ' : '') +
+        'The user resumed sharing. Reassess this fresh view and discard all earlier references. ' + resume,
+    };
+  }
   if (pause || paused(reply)) {
     const cause = reply.ok ? pause : reply;
     return {
@@ -36,13 +50,14 @@ function recoveryState(reply, pause, mode, uncertain, matched) {
       nextStep: !reply.ok
         ? 'Access is still granted. Use cuppet_desktop_wait without contains for the same window to return. If it stays paused, ask the user to restore that window and wait in this task. Never use old refs.'
         : 'No input was sent. ' + (cause.pause === 'input' ? 'Wait for the user to finish, then observe again. ' :
-          'Reassess the fresh controls. ') + resume + (mode === 'foreground' ? ' Request a fresh screenshot before any pointer action.' : ''),
+          'Reassess the fresh controls. ') + resume + (mode === 'foreground' && !restricted ? ' Request a fresh screenshot before any pointer action.' : ''),
     };
   }
   if (matched === false) {
     return { status: 'timed_out', matched, nextStep: 'The text did not appear in time. Sharing continues. Inspect these controls for a different label or use cuppet_desktop_wait again if the page is loading. Do not repeat earlier input. ' + resume };
   }
   const state = matched === true ? { matched } : {};
+  if (restricted) return { ...state, nextStep: resume };
   if (reply.result.status === 'paused') return state;
   if (reply.result.screenshotError) {
     return { ...state, nextStep: 'The screenshot is unavailable. Use these accessible controls or observe again for a fresh frame. ' + resume };
@@ -173,7 +188,7 @@ export class DesktopHost {
       }
       const requestId = randomUUID();
       return new Promise((resolve) => {
-        const timer = setTimeout(close, ['access', 'restore'].includes(request.op) ? 135_000 : 15_000);
+        const timer = setTimeout(close, ['access', 'restore', 'handoff'].includes(request.op) ? 135_000 : 15_000);
         active.pending = {
           requestId,
           resolve(value) {
@@ -197,7 +212,7 @@ export class DesktopHost {
         if (reply?.ok) {
           offeredRestore = false;
           if (!contains || reply.result.status === 'unconfirmed' || uncertain) return { reply };
-          if (reply.result.nodes.some(n => [n.label, n.value].some(s => s?.includes(contains)))) {
+          if (containsText(reply.result, contains)) {
             return { reply, matched: true };
           }
         } else if (!paused(reply)) return { reply };
@@ -304,6 +319,20 @@ export class DesktopHost {
           } else {
             reply = await recover({ op: 'observe', screenshot: args.screenshot === true });
           }
+          const resumed = reply?.ok === false && reply.fatal === false && reply.pause === 'sensitive';
+          if (resumed) {
+            // This is an internal request to show a local dialog. Its only
+            // successful result is one new observation, never repeated input.
+            frame = undefined;
+            if (call.name === 'cuppet_desktop_act') pause = reply;
+            reply = uncertain ? null : await send({ op: 'handoff' });
+            if (!reply?.ok || !available()) {
+              close();
+              return failure('Desktop sharing stopped. Do not repeat any action or ask for credentials.');
+            }
+            offeredRestore = false;
+            if (args.contains) matched = containsText(reply.result, args.contains);
+          }
           if (!available() || (!reply?.ok && !paused(reply)))
             return failure(reply?.error || 'Desktop use stopped. Do not repeat the action.');
           const { image, ...state } = reply.ok ? reply.result : {};
@@ -312,8 +341,8 @@ export class DesktopHost {
           frame = image && imagesAllowed && Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0
             ? { snapshotId, width, height } : undefined;
           // Put the pause and dispatch status before large accessibility trees.
-          const instructions = recoveryState(reply, pause, mode, uncertain, matched);
-          const output = JSON.stringify({ ...instructions, ...state });
+          const instructions = recoveryState(reply, pause, mode, uncertain, matched, resumed);
+          const output = JSON.stringify({ ...instructions, ...state, nextStep: instructions.nextStep ?? state.nextStep });
           return {
             success: true,
             paths: [],

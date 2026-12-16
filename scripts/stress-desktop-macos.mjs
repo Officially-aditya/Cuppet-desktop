@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -17,6 +17,7 @@ import { DesktopHost } from '../src/runtime/desktop-use.mjs';
 assert.equal(process.platform, 'darwin', 'Requires a graphical macOS session');
 const pickerOnly = process.argv.includes('--picker-only');
 const focusOnly = process.argv.includes('--focus-only');
+const inboxOnly = process.argv.includes('--inbox-only');
 const root = process.argv.slice(2).find(arg => !arg.startsWith('--')) || fileURLToPath(new URL('../vendor/', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'desktop-stress-'));
 const title = 'Fixture ' + randomUUID();
@@ -31,6 +32,7 @@ const timings = [];
 
 async function waitForFixture(name) {
   for (let i = 0; i < 100; i++) {
+    if (existsSync(join(dir, 'error'))) throw new Error(readFileSync(join(dir, 'error'), 'utf8'));
     assert.equal(fixture.exitCode ?? fixture.signalCode, null, 'Temporary app exited before ' + name);
     if (existsSync(join(dir, name))) return;
     await sleep(100);
@@ -347,13 +349,90 @@ async function checkFocusRecovery(mode) {
   }
 }
 
+// npm run desktop:stress:mac -- --inbox-only
+// Use only the temporary AppKit inbox. Never inspect a browser or real mail.
+async function checkInbox(screenshots) {
+  const pipe = new DesktopPipe(controller.binary, () => {});
+  const request = async payload => {
+    const response = await pipe.request(payload);
+    assert.ok(response.ok, response.error);
+    return response.result;
+  };
+  const act = (view, node, input) => ({ op: 'act', snapshotId: view.snapshotId, ref: node.ref, input });
+  try {
+    const { windows } = await request({ op: 'list', bundleId });
+    assert.equal(windows.length, 1);
+    assert.ok(windows[0].startsWith('FrameCheck · ' + bundleId + ' · ') && windows[0].endsWith(' · ' + title));
+    await request({ op: 'grant', index: 0, mode: 'foreground', screenshots });
+    const observeInbox = { op: 'observe', screenshot: screenshots };
+    const inbox = await request(observeInbox);
+    assert.equal(inbox.restricted, true);
+    assert.ok(inbox.nodes.some(n => n.label === 'Application confirmation' || n.value === 'Application confirmation'));
+    const remove = inbox.nodes.find(n => n.label === 'Delete');
+    assert.ok(remove, 'Missing Delete button');
+    assert.equal(remove.enabled, false);
+    assert.deepEqual(remove.actions, []);
+    const blocked = await pipe.request(act(inbox, remove, { action: 'press' }));
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.fatal, false);
+    assert.equal(blocked.pause, 'restricted');
+
+    // A rejected action invalidates its snapshot. Continue in the same grant.
+    const fresh = await request(observeInbox);
+    const field = fresh.nodes.find(n => n.label === 'Search mail' && n.actions.includes('set_value'));
+    assert.ok(field, 'Missing editable search field');
+    const edited = await request(act(fresh, field, { action: 'set_value', text: 'project' }));
+    assert.ok(edited.nodes.some(n => n.label === 'Search mail' && n.value === 'project'));
+    const search = edited.nodes.find(n => n.label === 'Search' && n.actions.includes('press'));
+    assert.ok(search, 'Missing Search button');
+    const searched = await request(act(edited, search, { action: 'press' }));
+    assert.ok(searched.nodes.some(n => n.label === 'Results for project'));
+    assert.ok(!existsSync(join(dir, 'delete-pressed')), 'Delete reached the fixture');
+    const webDelete = searched.nodes.find(n => n.label.includes('Delete permanently'));
+    assert.ok(webDelete?.restricted && !webDelete.actions.length, 'WebKit Delete must be restricted');
+    const subject = searched.nodes.find(n => n.label === 'Open application confirmation' && n.actions.includes('press'));
+    assert.ok(subject, 'Missing WebKit message button');
+    const opened = await request(act(searched, subject, { action: 'press' }));
+    assert.ok(opened.nodes.some(n => n.label === 'Application received'));
+
+    const checkProtected = async payload => {
+      const response = await pipe.request(payload);
+      assert.equal(response.ok, false);
+      assert.equal(response.fatal, payload.op === 'resume');
+      if (payload.op === 'observe') assert.equal(response.pause, 'sensitive');
+      assert.match(response.error, /sensitive|protected|secure/i);
+      assert.ok(!('result' in response || 'nodes' in response || 'image' in response), 'Secure view leaked a snapshot');
+      assert.ok(!JSON.stringify(response).includes('fixture-secret-value'), 'Secure field value leaked');
+    };
+    signal('add-secure');
+    await waitForFixture('secure-ready');
+    await checkProtected(observeInbox);
+    signal('clear-secure');
+    await waitForFixture('cleared');
+    const resumed = await request({ op: 'resume' });
+    assert.equal(resumed.snapshotId, opened.snapshotId + 1);
+    assert.ok(!('image' in resumed));
+    assert.ok(resumed.nodes.some(n => n.label === 'Results for project'));
+    assert.ok(!JSON.stringify(resumed).includes('fixture-secret-value'));
+
+    // This time the secure field stays present across the one allowed recheck.
+    signal('restore-secure');
+    await waitForFixture('restored');
+    await checkProtected(observeInbox);
+    await checkProtected({ op: 'resume' });
+    console.log('Verified inbox search, WebKit message opening, disabled Delete controls, private handoff and stop on a still-protected resume.');
+  } finally {
+    pipe.close();
+  }
+}
+
 async function stress() {
   const status = await controller.status();
   assert.ok(status.ready && status.accessibility, 'Stage the helper and grant Accessibility to the launching app first');
-  if (!pickerOnly && !focusOnly) assert.ok(status.screen, 'Screen Recording permission required for the capture stress test');
+  if (!pickerOnly && !focusOnly && !inboxOnly) assert.ok(status.screen, 'Screen Recording permission required for the capture stress test');
   controller.enable(true);
   await checkPicker(false);
-  const source = fileURLToPath(new URL('./fixtures/desktop-windows.js', import.meta.url));
+  const source = fileURLToPath(new URL(inboxOnly ? './fixtures/desktop-inbox.js' : './fixtures/desktop-windows.js', import.meta.url));
   execFileSync('/usr/bin/osacompile', ['-l', 'JavaScript', '-o', bundle, source]);
   // The picker excludes applications without a bundle identifier.
   execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', bundleId, join(bundle, 'Contents/Info.plist')]);
@@ -364,6 +443,7 @@ async function stress() {
   });
   await once(fixture, 'spawn');
   await waitForFixture('ready');
+  if (inboxOnly) return checkInbox(status.screen);
   await checkPicker(true);
   console.log('Verified scoped lookup before launch, two matching windows and one read-only observation.');
   if (pickerOnly) {

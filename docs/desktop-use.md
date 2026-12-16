@@ -29,7 +29,15 @@ When switching tabs or Spaces briefly interrupts an observation, the native help
 
 If Cuppet still cannot read the window, a local dialog lets you restore it within this task. Bring the same window into view and choose **Check again**. The dialog appears once per interruption. **Stop sharing** or dismissing the dialog ends access. Restoring the window keeps the original approval, time limit and snapshot count. Closing the window, revoking permission or pressing Stop ends sharing.
 
-The agent can call `cuppet_desktop_wait` without a text filter to wait for a fresh view. With `contains`, the result reports `matched: true` when the text appears. If the wait expires while the window is readable, Cuppet returns `status: "timed_out"`, `matched: false` and the latest controls. If the last read failed, the tool returns a pause without stale controls. Wait calls have their own timeout of up to eight seconds and do not open a dialog.
+The agent can call `cuppet_desktop_wait` without a text filter to wait for a fresh view. With `contains`, the result reports `matched: true` when the text appears. If the wait expires while the window is readable, Cuppet returns `status: "timed_out"`, `matched: false` and the latest controls. If the last read failed, the tool returns a pause without stale controls. Wait calls have their own timeout of up to eight seconds and skip the window restoration dialog. A protected screen interrupts a wait immediately.
+
+## Restricted controls and protected screens
+
+A mailbox can have a **Delete** button beside **Search mail**. Cuppet marks the button as restricted and leaves search available. A subject such as “Application confirmation” remains readable. For a restricted view, the agent can use enabled controls by reference within its approved mode. Keys and pointer actions are disabled. Cuppet hides text it identifies as private in incidental content and withholds screenshots of views containing that text.
+
+If Cuppet detects a protected field or dialog during observation or before dispatch, it discards the view and all previous references. The local **Desktop Use paused** dialog lets you handle the sensitive step privately. No window content goes to the agent during the pause. Never put passwords or codes in chat. Choose **Stop sharing** to end access, or **Resume sharing** once the same window is safe to share. The dialog defaults to Stop and expires after two minutes or when the original grant ends, whichever comes first.
+
+Only local approval allows Cuppet to check the original window again. The agent receives a fresh view without a screenshot if the check succeeds. The grant keeps its original permissions and limits. If the screen is still protected or the check fails, sharing ends. Cuppet never replays an interrupted action. A protected screen detected while verifying a dispatched action ends sharing with an uncertain outcome.
 
 ## Platform limits
 
@@ -47,7 +55,7 @@ On macOS, a Safari request looks up the Safari application by its bundle ID befo
 
 Keep the window on a visible desktop for screenshots. Stage Manager can move an inactive window off the display while its accessibility information is still available. In this case Cuppet returns the accessible controls and a screenshot warning. Bring the window back into view and request a fresh screenshot to resume visual actions. With Stage Manager, placing Cuppet and the target in the same group can help.
 
-The permission covers the window, including any tabs, signed-in content and pages that appear in it during the turn. A new window or popup requires another selection. Stop before handling passwords, payments or sensitive confirmations. Some browser controls and web pages expose incomplete accessibility information. Desktop use stops on sensitive controls or loss of the selected window. For a new task, share the window again.
+The permission covers the window, including any tabs, signed-in content and pages that appear in it during the turn. A new window or popup requires another selection. Stop before handling passwords, payments or sensitive confirmations if sharing is active. Some browser controls and web pages expose incomplete accessibility information. Loss of the selected window ends sharing. For a new task, share the window again.
 
 All providers use the same Cuppet desktop tools. Cuppet's Rust helper reads accessibility data and takes individual, window-scoped screenshots on request and when verifying visual actions. It starts no continuous recording. Completion, failure, cancellation and Stop close the helper and clear the sharing state in Cuppet. Cuppet does not terminate any shared ChatGPT service.
 
@@ -80,6 +88,8 @@ npm run desktop:smoke
 Staging builds the locked crate and probes the executable in `vendor/desktop-use`. Start and release scripts stage for the host platform. Run the Electron smoke in a graphical session. It uses the real status probe and shortcut with simulated window choices and checks that sharing opens no additional window. It never requests permissions or operates other apps.
 
 For a macOS picker check, run `npm run desktop:stress:mac -- --picker-only` with Accessibility enabled. It looks up a disposable app by its unique bundle ID before and after launch, then reads one selected window with screenshots off. The fixture toggles its `AXMinimized` attribute to verify picker exclusion and recovery of the original grant independently of Dock animations.
+
+Run `npm run desktop:stress:mac -- --inbox-only` with Accessibility enabled to test an isolated AppKit inbox with a local WebKit page. It checks that the agent can search and open an application confirmation while both Delete controls stay disabled. A secure field then blocks observation. The fixture checks resumption after the field disappears and verifies that access ends if it remains. The test uses screenshots only if already authorized. It never opens a browser or reads mail.
 
 For a macOS control check with Accessibility only, run `npm run desktop:stress:mac -- --focus-only`. The test changes focus between two temporary windows, checks the rejected action and continued observation, then requests focus and verifies that only the original window's checkbox changed. A separate background grant presses a button with a delayed response and resets that checkbox while the entire app is hidden. The fixture counts presses to catch accidental repeats. A simulated agent uses the production tool host and controller to verify that an interrupted press returns fresh controls without replay or another approval. It also exercises **Check again** during a prolonged minimized state and checks that a failed text match returns usable controls.
 

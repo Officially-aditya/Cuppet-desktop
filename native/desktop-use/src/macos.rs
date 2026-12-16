@@ -322,7 +322,7 @@ impl Target {
         }
         Err("Bring the selected window to the front")
     }
-    fn walk(t: &mut Tree<Handle>, e: Handle, d: u8) -> Result<()> {
+    fn walk(&self, t: &mut Tree<Handle>, e: Handle, d: u8) -> Result<()> {
         if d > 32 || t.entries.len() >= LIMIT {
             t.truncated = true;
             return Ok(());
@@ -333,13 +333,30 @@ impl Target {
             // this tree, not the retained window. Never return a partial tree.
             return Err(WINDOW_PENDING);
         }
-        if sensitive(&e.label("AXSubrole")) || matches!(role.as_str(), "AXSheet" | "AXDialog") {
+        let subrole = e.label("AXSubrole");
+        // AppKit can report AXDialog on the original standard window when
+        // the entire app is hidden. This exception is only for that retained
+        // root with the same WindowServer ID. Still inspect every descendant.
+        let hidden_root = d == 0
+            && role == "AXWindow"
+            && subrole == "AXDialog"
+            // NSRunningApplication's cached flag can lag in this pipe loop.
+            && self.ax.attr("AXHidden").is_some_and(|v| unsafe { v.0 == kCFBooleanTrue })
+            && self.selected_id.is_some_and(|id| e.window_id() == Ok(id));
+        if (!hidden_root && sensitive(&subrole)) || matches!(role.as_str(), "AXSheet" | "AXDialog")
+        {
             t.protected = true;
             return Ok(());
         }
         let mut name = e.label("AXTitle");
+        let description = e.label("AXDescription");
         if name.is_empty() {
-            name = e.label("AXDescription")
+            name = description;
+        } else if sensitive(&description) && description != name {
+            // WebKit can expose an innocuous title alongside the actual
+            // action or field name. Check both before clipping the label.
+            name.push(' ');
+            name.push_str(&description);
         }
         let mut actions = vec![];
         let mut raw = null_mut();
@@ -400,7 +417,7 @@ impl Target {
             if t.protected || t.truncated {
                 break;
             }
-            Self::walk(t, child, d + 1)?;
+            self.walk(t, child, d + 1)?;
         }
         Ok(())
     }
@@ -625,7 +642,7 @@ impl Window for Target {
     }
     fn read(&self) -> Result<Tree<Handle>> {
         let mut t = Tree::new(self.window.bounds().map_err(|_| WINDOW_BOUNDS)?);
-        Self::walk(&mut t, self.window.clone(), 0)?;
+        self.walk(&mut t, self.window.clone(), 0)?;
         Ok(t)
     }
     fn perform(&self, e: Option<&Handle>, a: &Action, b: Bounds, mode: Mode) -> Result<()> {

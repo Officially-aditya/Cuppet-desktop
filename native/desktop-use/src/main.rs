@@ -6,6 +6,8 @@ use std::io::{self, BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
 mod pixels;
+mod safety;
+use safety::{sensitive, Exposure};
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
@@ -20,6 +22,10 @@ type Result<T> = std::result::Result<T, &'static str>;
 const LOST: &str = "Window closed, changed, or no longer accessible";
 const DENIED: &str = "Desktop action denied";
 const STALE: &str = "Stale snapshot. Observe again";
+const RESTRICTED: &str =
+    "No input sent. Leave restricted controls to the user. Use only unrelated enabled controls";
+const SENSITIVE: &str = "Sensitive control detected. Hand back to the user";
+const PROTECTED_STOP: &str = "Cuppet stopped sharing because this window is still protected. Leave sensitive steps to the user";
 const WINDOW_PENDING: &str =
     "Window still shared. The app is rebuilding its accessible controls. Wait and observe again";
 const WINDOW_UNLISTED: &str =
@@ -121,6 +127,8 @@ enum Request {
         #[serde(default)]
         screenshot: bool,
     },
+    // Only the local controller can request this after user approval.
+    Resume {},
     Act {
         #[serde(rename = "snapshotId")]
         snapshot: u64,
@@ -140,38 +148,14 @@ struct Node {
     value: String,
     enabled: bool,
     actions: Vec<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    restricted: bool,
 }
 fn clean(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
         .take(160)
         .collect()
-}
-fn sensitive(s: &str) -> bool {
-    let s = s.to_lowercase();
-    [
-        "password",
-        "securetext",
-        "passcode",
-        "credential",
-        "one-time",
-        "payment",
-        "credit card",
-        "security code",
-        "private key",
-        "recovery phrase",
-        "sign in",
-        "authorize",
-        "purchase",
-        "confirm",
-        "delete",
-        "send money",
-        "pay now",
-        "place order",
-        "allow access",
-    ]
-    .iter()
-    .any(|t| s.contains(t))
 }
 fn blocked(application: &str) -> bool {
     application.to_lowercase().contains("cuppet") || protected_title(application)
@@ -207,6 +191,10 @@ struct Tree<E> {
     protected: bool,
     bounds: Bounds,
     truncated: bool,
+    redacted: bool,
+    // Walkers visit parents before children. Keep a restricted control's
+    // descendants out of reach, even when they expose separate actions.
+    restricted_parent: Option<(usize, Exposure)>,
 }
 impl<E> Tree<E> {
     fn new(bounds: Bounds) -> Self {
@@ -215,6 +203,8 @@ impl<E> Tree<E> {
             protected: false,
             bounds,
             truncated: false,
+            redacted: false,
+            restricted_parent: None,
         }
     }
     fn push(
@@ -226,27 +216,82 @@ impl<E> Tree<E> {
         value: String,
         actions: Option<Vec<&'static str>>,
     ) {
-        let role = clean(&role);
-        let label = clean(&label);
-        if sensitive(&role) || sensitive(&label) {
+        // Inspect the full label before clipping it for the provider.
+        let exposure = safety::classify(
+            &role,
+            &label,
+            &value,
+            actions.as_deref().unwrap_or_default(),
+        );
+        if exposure == Exposure::Screen {
             self.protected = true;
             return;
         }
-        self.entries.push((
-            Node {
-                index: self.entries.len() + 1,
-                depth,
-                role,
-                label,
-                value: clean(&value),
-                enabled: actions.is_some(),
-                actions: actions.unwrap_or_default(),
-            },
-            element,
-        ));
+        self.restricted_parent = self
+            .restricted_parent
+            .filter(|(i, _)| self.entries[*i].0.depth < depth);
+        let inherited = self
+            .restricted_parent
+            .map_or(Exposure::Normal, |(_, level)| level);
+        let exposure = inherited.max(exposure);
+        let restricted = exposure != Exposure::Normal;
+        if exposure > inherited {
+            // A button can have an empty name with its caption in a child.
+            // Walk past layout groups to the nearest press target. If a
+            // restricted subtree contains private text, redact it throughout.
+            let mut root = self.entries.len();
+            if let Some((parent, _)) = self.restricted_parent {
+                root = parent;
+            } else if !actions.as_ref().is_some_and(|a| a.contains(&"press")) {
+                let mut below = depth;
+                for (i, (n, _)) in self.entries.iter().enumerate().rev() {
+                    if n.depth >= below {
+                        continue;
+                    }
+                    below = n.depth;
+                    if n.actions.contains(&"press") {
+                        root = i;
+                        break;
+                    }
+                }
+            }
+            for (n, _) in &mut self.entries[root..] {
+                n.restrict(exposure);
+            }
+            self.restricted_parent = Some((root, exposure));
+        }
+        self.redacted |= exposure == Exposure::Redact;
+        let mut node = Node {
+            index: self.entries.len() + 1,
+            depth,
+            role: clean(&role),
+            label: clean(&label),
+            value: clean(&value),
+            enabled: actions.is_some(),
+            actions: actions.unwrap_or_default(),
+            restricted: false,
+        };
+        if restricted {
+            node.restrict(exposure);
+        }
+        self.entries.push((node, element));
+    }
+    fn restricted(&self) -> bool {
+        self.entries.iter().any(|(n, _)| n.restricted)
     }
     fn nodes(&self) -> Vec<&Node> {
         self.entries.iter().map(|(n, _)| n).collect()
+    }
+}
+impl Node {
+    fn restrict(&mut self, exposure: Exposure) {
+        self.restricted = true;
+        self.enabled = false;
+        self.actions.clear();
+        self.value.clear();
+        if exposure == Exposure::Redact {
+            self.label.clear();
+        }
     }
 }
 trait Window: Sized {
@@ -357,14 +402,21 @@ impl<W: Window> Session<W> {
     fn read_tree(&self) -> Result<Tree<W::Element>> {
         let tree = self.target.read()?;
         if tree.protected {
-            return Err("Sensitive control detected. Hand back to the user");
+            return Err(SENSITIVE);
         }
         Ok(tree)
     }
     fn snapshot(&mut self, tree: Tree<W::Element>, image: bool) -> Result<Value> {
         let mut result =
             json!({"snapshotId":self.count+1,"nodes":tree.nodes(),"truncated":tree.truncated});
-        if image {
+        if tree.restricted() {
+            result["restricted"] = json!(true);
+        }
+        if image && tree.redacted {
+            result["screenshotError"] = json!(
+                "Screenshot withheld to protect private text. Use unrelated enabled controls"
+            );
+        } else if image {
             if tree.bounds.w == 0
                 || tree.bounds.h == 0
                 || tree.bounds.w > 8192
@@ -468,12 +520,34 @@ impl<W: Window> Session<W> {
         self.target.check_control(self.mode, focusing)?;
         let image = frame.is_some();
         let now = self.read_tree()?;
+        // Refuse a blocked target in the supplied snapshot even if unrelated
+        // controls have since changed. A stale warning could invite a retry.
+        if reference
+            .and_then(|r| r.checked_sub(1))
+            .and_then(|i| before.entries.get(i))
+            .is_some_and(|(n, _)| n.restricted)
+        {
+            return Err(RESTRICTED);
+        }
         // Focus targets the retained window itself. A background app can
         // animate or rebuild its controls while the user switches windows.
         if !focusing && (before.bounds != now.bounds || before.nodes() != now.nodes()) {
             return Err(STALE);
         }
         let b = now.bounds;
+        // Coordinates and keys lack a validated control reference. They
+        // cannot be used to reach a disabled control or one of its children.
+        if now.restricted()
+            && matches!(
+                action,
+                Action::Click { .. }
+                    | Action::DoubleClick { .. }
+                    | Action::Drag { .. }
+                    | Action::Key { .. }
+            )
+        {
+            return Err(RESTRICTED);
+        }
         let point = |x: u32, y: u32| image && x < b.w && y < b.h;
         let semantic = match &action {
             Action::Press {} => Some("press"),
@@ -533,6 +607,7 @@ impl<W: Window> Session<W> {
         let (mut after, verified) =
             match self.observe_effect(&before, &action, element, frame.as_deref()) {
                 Ok(result) => result,
+                Err(SENSITIVE) => return Err(UNCERTAIN),
                 Err(error) if focusing => return Err(error),
                 // An inaccessible window after dispatch is never a pre-dispatch
                 // pause. Keep the pipe readable and the action lock engaged.
@@ -569,11 +644,25 @@ impl<W: Window> Session<W> {
 struct Engine<W: Window> {
     choices: Vec<W>,
     session: Option<Session<W>>,
+    suspended: bool,
 }
 impl<W: Window> Engine<W> {
     fn run(&mut self, req: Request) -> Result<Value> {
         if let Some(s) = &mut self.session {
-            return match req {
+            if self.suspended {
+                if !matches!(req, Request::Resume {}) {
+                    return Err(DENIED);
+                }
+                // No polling, borrowed references, screenshots or dispatch.
+                // One local approval permits one check of the original grant.
+                let view = match s.observe(false) {
+                    Err(SENSITIVE) => return Err(PROTECTED_STOP),
+                    other => other?,
+                };
+                self.suspended = false;
+                return Ok(view);
+            }
+            let result = match req {
                 Request::Observe { screenshot } => s.observe(screenshot),
                 Request::Act {
                     snapshot,
@@ -582,6 +671,14 @@ impl<W: Window> Engine<W> {
                 } => s.act(snapshot, reference, input),
                 _ => Err(DENIED),
             };
+            if matches!(result, Err(SENSITIVE)) {
+                if s.uncertain {
+                    return Err(UNCERTAIN);
+                }
+                s.previous = None;
+                self.suspended = true;
+            }
+            return result;
         }
         match req {
             Request::Status {} => Ok(platform::status(false, false)),
@@ -632,6 +729,7 @@ fn main() {
     let mut engine = Engine::<platform::Target> {
         choices: vec![],
         session: None,
+        suspended: false,
     };
     let mut stdin = io::stdin().lock();
     loop {
@@ -660,6 +758,8 @@ fn response(result: Result<Value>) -> Value {
         Ok(value) => json!({"ok":true,"result":value}),
         Err(error) => {
             let reason = match error {
+                RESTRICTED => "restricted",
+                SENSITIVE => "sensitive",
                 STALE => "stale",
                 UNFOCUSED => "focus",
                 INTERRUPTED => "input",

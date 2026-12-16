@@ -343,7 +343,7 @@ function scriptedDesktop(t, respond) {
     const request = pipe.request;
     pipe.request = async req => {
       const initial = await request(req);
-      return ['observe', 'act'].includes(req.op) ? respond(req) : initial;
+      return ['observe', 'act', 'resume'].includes(req.op) ? respond(req) : initial;
     };
     return pipe;
   };
@@ -353,6 +353,200 @@ function scriptedDesktop(t, respond) {
 const windowGap = { ok: false, fatal: false, pause: 'window', error: 'Window still shared.' };
 const restoredView = (snapshotId, extra = {}) => ({
   ok: true, result: { snapshotId, nodes: [{ label: 'Production', value: '' }], focused: false, ...extra },
+});
+
+const protectedScreen = { ok: false, fatal: false, pause: 'sensitive', error: marker, result: { nodes: [marker], image: marker } };
+
+test('sensitive observations suspend access until local approval and return only one fresh, image-free view', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = scriptedDesktop(t, req => req.op === 'resume' ? restoredView(3) : protectedScreen);
+  const session = await f.send();
+  const responses = [];
+  const request = f.controller.request;
+  f.controller.request = (method, params) => {
+    if (method === 'desktop.respond') responses.push(params.reply);
+    return request(method, params);
+  };
+  const shown = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  f.controller.confirm = options => { shown.resolve(options); return answer.promise; };
+  const result = session.execute(call('observe', { screenshot: true }));
+  const dialog = await Promise.race([shown.promise, result.then(() => null)]);
+  assert.ok(dialog);
+  assert.deepEqual(dialog.buttons, ['Stop sharing', 'Resume sharing']);
+  assert.equal(dialog.type, 'warning');
+  assert.equal(dialog.defaultId, 0);
+  assert.equal(dialog.cancelId, 0);
+  assert.match(dialog.detail, /File Manager/);
+  assert.match(dialog.detail, /codex/);
+  assert.match(dialog.detail, /privately/i);
+  assert.match(dialog.detail, /chat/i);
+  assert.doesNotMatch(JSON.stringify([responses, dialog]), new RegExp(marker));
+  t.mock.timers.tick(15_001);
+  assert.equal(dialog.signal.aborted, false);
+  assert.match((await session.execute(call('observe'))).output, /in progress/);
+  assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'observe']);
+  answer.resolve(true);
+  const view = await result;
+  assert.ok(view.success, view.output);
+  assert.equal(view.contentItems.length, 1);
+  assert.equal(JSON.parse(view.output).snapshotId, 3);
+  assert.doesNotMatch(JSON.stringify(view), new RegExp(marker));
+  assert.deepEqual(f.requests.slice(3), [{ op: 'resume' }]);
+  assert.equal(f.controller.state().sharing, 'B');
+  assert.ok(session.pendingOrLive);
+});
+
+test('a sensitive pause interrupts wait or a refused action, including recovery, without polling or replay', async t => {
+  const act = call('act', { snapshotId: 1, action: 'press', ref: 1 });
+  for (const [input, before, matched] of [
+    [act, ['act']],
+    [act, ['act', 'observe']],
+    [call('wait', { contains: 'Production' }), ['observe'], true],
+    [call('wait', { contains: 'Missing' }), ['observe'], false],
+  ]) {
+    const f = scriptedDesktop(t, req => {
+      if (req.op === 'resume') return restoredView(7);
+      if (req.op === 'act' && before.length === 2) return windowGap;
+      return protectedScreen;
+    });
+    const session = await f.send('background', false);
+    const result = await session.execute(input);
+    assert.ok(result.success, result.output);
+    const view = JSON.parse(result.output);
+    assert.equal(view.snapshotId, 7);
+    assert.equal(view.matched, matched);
+    if (input === act) {
+      assert.equal(view.status, 'paused');
+      assert.equal(view.actionSent, false);
+      assert.match(view.nextStep, /fresh/i);
+      assert.match(view.nextStep, /do not repeat/i);
+    }
+    assert.deepEqual(f.requests.slice(2).map(r => r.op), [...before, 'resume']);
+    assert.deepEqual(f.lifecycle, ['confirm', 'confirm']);
+  }
+});
+
+test('Stop, cancellation, expiry and concurrent requests invalidate pending sensitive approvals', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const cause of ['shortcut', 'abort', 'dismiss', 'deadline', 'timeout', 'observe', 'act', 'restore', 'handoff', 'resume']) {
+    const f = scriptedDesktop(t, () => protectedScreen);
+    const session = await f.send();
+    if (cause === 'deadline') t.mock.timers.tick(599_999);
+    const shown = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    f.controller.confirm = options => { shown.resolve(options); return answer.promise; };
+    const result = session.execute(call('observe'));
+    const dialog = await Promise.race([shown.promise, result.then(() => null)]);
+    assert.ok(dialog);
+    if (cause === 'shortcut') f.stop();
+    else if (cause === 'abort') f.signal.abort();
+    else if (cause === 'deadline') t.mock.timers.tick(1);
+    else if (cause === 'timeout') t.mock.timers.tick(120_000);
+    else if (cause !== 'dismiss') {
+      await f.controller.handle({ ...f.events.at(-1), request: { op: cause } });
+    }
+    answer.resolve(cause !== 'dismiss');
+    const failed = await result;
+    assert.equal(failed.success, false, cause);
+    assert.doesNotMatch(JSON.stringify(failed), new RegExp(marker));
+    assert.ok(dialog.signal.aborted, cause);
+    assert.equal(session.pendingOrLive, false);
+    assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'observe']);
+    assert.deepEqual(f.lifecycle, ['confirm', 'closed', 'unregister']);
+  }
+});
+
+test('the provider and unsolicited IPC cannot resume, and a failed recheck cannot prompt twice or expose data', async t => {
+  for (const op of ['resume', 'handoff']) {
+    const f = fixture(t);
+    const desktop = await f.send();
+    assert.equal((await desktop.execute(call(op))).success, false);
+    assert.equal((await desktop.execute(call('observe', { op }))).success, false);
+    await f.controller.handle({
+      type: 'desktop.request', sessionId: 's1', providerID: 'codex', token: f.token(), requestId: 'fake', request: { op },
+    });
+    assert.equal(desktop.pendingOrLive, false);
+    assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant']);
+    assert.deepEqual(f.lifecycle, ['confirm', 'closed', 'unregister']);
+  }
+  for (const recheck of [protectedScreen, { ok: false, fatal: true, error: marker }, restoredView(2, { image: marker })]) {
+    const f = scriptedDesktop(t, req => req.op === 'resume' ? recheck : protectedScreen);
+    const desktop = await f.send();
+    const result = await desktop.execute(call('observe'));
+    assert.equal(result.success, false);
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(marker));
+    assert.equal(desktop.pendingOrLive, false);
+    assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'observe', 'resume']);
+    assert.deepEqual(f.lifecycle, ['confirm', 'confirm', 'closed', 'unregister']);
+  }
+});
+
+test('a protected screen after unconfirmed dispatch ends sharing without an offer to resume', async t => {
+  for (const recovering of [false, true]) {
+    const f = scriptedDesktop(t, req => req.op === 'act'
+      ? restoredView(2, { status: 'unconfirmed', ...(recovering && { pause: 'window' }) })
+      : protectedScreen);
+    const session = await f.send();
+    const action = await session.execute(call('act', { snapshotId: 1, action: 'press', ref: 1 }));
+    const result = recovering ? action : await session.execute(call('observe'));
+    assert.equal(result.success, false);
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(marker));
+    assert.equal(session.pendingOrLive, false);
+    assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'act', 'observe']);
+    assert.deepEqual(f.lifecycle, ['confirm', 'closed', 'unregister']);
+  }
+});
+
+test('ordinary requests keep their short timeout, and Stop during a resumed read discards its result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const op of ['observe', 'act', 'resume']) {
+    const entered = Promise.withResolvers();
+    const late = Promise.withResolvers();
+    const f = scriptedDesktop(t, req => {
+      if (req.op !== op) return protectedScreen;
+      entered.resolve(true);
+      return late.promise;
+    });
+    const session = await f.send();
+    const pending = session.execute(op === 'act' ? call('act', { action: 'press', snapshotId: 1, ref: 1 }) : call('observe'));
+    assert.ok(await Promise.race([entered.promise, pending.then(() => false)]));
+    if (op === 'resume') f.stop();
+    else t.mock.timers.tick(15_000);
+    assert.equal(session.pendingOrLive, false);
+    late.resolve(restoredView(8, { nodes: [{ label: marker }] }));
+    const result = await pending;
+    assert.equal(result.success, false);
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(marker));
+    assert.deepEqual(f.requests.slice(2).map(r => r.op), op === 'resume' ? ['observe', 'resume'] : [op]);
+  }
+});
+
+test('restricted snapshots steer the provider to unrelated enabled references, including refusals and wait timeouts', async t => {
+  let id = 0;
+  const f = scriptedDesktop(t, req => req.op === 'act'
+    ? { ok: false, fatal: false, pause: 'restricted', error: 'Restricted control' }
+    : restoredView(++id, { restricted: true, screenshotError: 'Withheld' }));
+  const session = await f.send();
+  for (const input of [
+    call('observe', { screenshot: true }),
+    call('act', { snapshotId: 1, action: 'press', ref: 1 }),
+    call('wait', { contains: 'Missing', timeoutMs: 100 }),
+  ]) {
+    const result = await session.execute(input);
+    assert.ok(result.success, result.output);
+    const state = JSON.parse(result.output);
+    assert.match(state.nextStep, /enabled.*ref/i);
+    assert.match(state.nextStep, /restricted controls.*user/i);
+    assert.doesNotMatch(state.nextStep, /fresh screenshot|fresh frame|use focus/i);
+    if (input.name.endsWith('_act')) {
+      assert.equal(state.reason, 'restricted');
+      assert.equal(state.actionSent, false);
+    }
+    if (input.name.endsWith('_wait')) assert.equal(state.matched, false);
+  }
+  assert.deepEqual(f.lifecycle, ['confirm']);
+  assert.equal(f.requests.filter(req => req.op === 'act').length, 1);
 });
 
 test('an ordinary observation waits out a disappearing window without losing the requested image', async t => {
