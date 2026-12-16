@@ -8,7 +8,7 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
 };
 use std::{
-    ffi::{c_void, CStr, CString},
+    ffi::{c_void, CString},
     ptr::null_mut,
     sync::mpsc,
 };
@@ -19,6 +19,12 @@ type Ref = *mut c_void;
 struct Point {
     x: f64,
     y: f64,
+}
+#[repr(C)]
+#[derive(Default)]
+struct CFRange {
+    location: isize,
+    length: isize,
 }
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
@@ -37,7 +43,7 @@ extern "C" {
     fn AXUIElementSetMessagingTimeout(element: Ref, seconds: f32) -> i32;
     fn AXUIElementGetTypeID() -> usize;
     fn AXValueGetTypeID() -> usize;
-    fn AXValueGetValue(value: Ref, kind: i32, out: *mut Point) -> bool;
+    fn AXValueGetValue(value: Ref, kind: i32, out: Ref) -> bool;
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
@@ -56,7 +62,8 @@ extern "C" {
     fn CFStringGetTypeID() -> usize;
     fn CFArrayGetTypeID() -> usize;
     fn CFStringCreateWithCString(a: Ref, s: *const i8, encoding: u32) -> Ref;
-    fn CFStringGetCString(r: Ref, s: *mut i8, n: isize, encoding: u32) -> bool;
+    fn CFStringGetLength(r: Ref) -> isize;
+    fn CFStringGetCharacters(r: Ref, range: CFRange, buffer: *mut u16);
     fn CFArrayGetCount(r: Ref) -> isize;
     fn CFArrayGetValueAtIndex(r: Ref, i: isize) -> Ref;
     fn CFNumberGetTypeID() -> usize;
@@ -110,17 +117,31 @@ impl Handle {
         }
         Self::owned(p)
     }
-    fn text(&self) -> String {
+    fn read_text(&self) -> Option<String> {
         unsafe {
             if CFGetTypeID(self.0) != CFStringGetTypeID() {
-                return String::new();
+                return None;
             }
-            let mut buf = [0i8; 4096];
-            if !CFStringGetCString(self.0, buf.as_mut_ptr(), 4096, 0x08000100) {
-                return String::new();
+            // An unavailable value must never verify a request to clear a
+            // field. Read by length so an embedded NUL cannot hide a suffix.
+            let length = CFStringGetLength(self.0);
+            if !(0..=4096).contains(&length) {
+                return None;
             }
-            CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
+            let mut units = vec![0; length as usize];
+            CFStringGetCharacters(
+                self.0,
+                CFRange {
+                    location: 0,
+                    length,
+                },
+                units.as_mut_ptr(),
+            );
+            String::from_utf16(&units).ok()
         }
+    }
+    fn text(&self) -> String {
+        self.read_text().unwrap_or_default()
     }
     fn label(&self, key: &str) -> String {
         self.attr(key).map(|v| v.text()).unwrap_or_default()
@@ -173,7 +194,7 @@ impl Handle {
             let v = self.attr(key).ok_or(LOST)?;
             let mut p = Point::default();
             if CFGetTypeID(v.0) != AXValueGetTypeID()
-                || !AXValueGetValue(v.0, kind, &mut p)
+                || !AXValueGetValue(v.0, kind, (&raw mut p).cast())
                 || !p.x.is_finite()
                 || !p.y.is_finite()
             {
@@ -181,6 +202,22 @@ impl Handle {
             }
             Ok(p)
         }
+    }
+    fn selected_range(&self) -> Option<(usize, usize)> {
+        const AX_CF_RANGE: i32 = 4;
+        let value = self.attr("AXSelectedTextRange")?;
+        let mut range = CFRange::default();
+        unsafe {
+            if CFGetTypeID(value.0) != AXValueGetTypeID()
+                || !AXValueGetValue(value.0, AX_CF_RANGE, (&raw mut range).cast())
+            {
+                return None;
+            }
+        }
+        Some((
+            range.location.try_into().ok()?,
+            range.length.try_into().ok()?,
+        ))
     }
     fn bounds(&self) -> Result<Bounds> {
         let p = self.point("AXPosition", 1)?;
@@ -242,6 +279,21 @@ impl Handle {
         }
     }
 }
+#[test]
+fn field_readback_preserves_nuls_and_distinguishes_missing_text_from_empty() {
+    for text in ["", "📬 pay", "mail\0extra"] {
+        let value = NSString::from_str(text);
+        // NSString and CFString are toll-free bridged. Transfer one retain.
+        let handle = Handle(Retained::into_raw(value).cast());
+        assert_eq!(handle.read_text().as_deref(), Some(text));
+    }
+    assert_eq!(Handle::string(&"x".repeat(4097)).read_text(), None);
+    assert_eq!(
+        unsafe { Handle(CFRetain(kCFBooleanTrue)) }.read_text(),
+        None
+    );
+}
+
 pub fn status(prompt: bool, screen: bool) -> Value {
     unsafe {
         if prompt && !screen {
@@ -375,32 +427,29 @@ impl Target {
                 actions.push("set_value")
             }
         }
-        let value = e
-            .attr("AXValue")
-            .map(|v| unsafe {
-                if CFGetTypeID(v.0) == CFStringGetTypeID() {
-                    v.text()
-                } else if matches!(
-                    role.as_str(),
-                    "AXCheckBox" | "AXSlider" | "AXRadioButton" | "AXSwitch"
-                ) {
-                    // A CF debug description can include a different pointer on
-                    // every read, incorrectly invalidating a stable snapshot.
-                    let mut number = 0.0;
-                    if v.0 == kCFBooleanTrue || v.0 == kCFBooleanFalse {
-                        (v.0 == kCFBooleanTrue).to_string()
-                    } else if CFGetTypeID(v.0) == CFNumberGetTypeID()
-                        && CFNumberGetValue(v.0, 6, &mut number)
-                    {
-                        number.to_string()
-                    } else {
-                        String::new()
-                    }
+        let value = e.attr("AXValue").and_then(|v| unsafe {
+            if CFGetTypeID(v.0) == CFStringGetTypeID() {
+                v.read_text()
+            } else if matches!(
+                role.as_str(),
+                "AXCheckBox" | "AXSlider" | "AXRadioButton" | "AXSwitch"
+            ) {
+                // A CF debug description can include a different pointer on
+                // every read, incorrectly invalidating a stable snapshot.
+                let mut number = 0.0;
+                if v.0 == kCFBooleanTrue || v.0 == kCFBooleanFalse {
+                    Some((v.0 == kCFBooleanTrue).to_string())
+                } else if CFGetTypeID(v.0) == CFNumberGetTypeID()
+                    && CFNumberGetValue(v.0, 6, &mut number)
+                {
+                    Some(number.to_string())
                 } else {
-                    String::new()
+                    None
                 }
-            })
-            .unwrap_or_default();
+            } else {
+                None
+            }
+        });
         let enabled = !e
             .attr("AXEnabled")
             .is_some_and(|v| unsafe { v.0 == kCFBooleanFalse });
@@ -640,6 +689,12 @@ impl Window for Target {
         if !t.protected && self.is_focused() {
             if let Some(focus) = self.ax.attr("AXFocusedUIElement") {
                 t.locate_focus(|e| e.same(&focus));
+                if let Some(index) = t.focused_ref {
+                    let (_, element) = &t.entries[index - 1];
+                    if t.editable_values.contains_key(&index) {
+                        t.selection = element.selected_range();
+                    }
+                }
             }
         }
         Ok(t)

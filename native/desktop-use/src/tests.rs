@@ -12,6 +12,9 @@ struct Fake {
     inbox: bool,
     inline_code: bool,
     keyboard_focus: Cell<Option<bool>>,
+    edited_value: Option<String>,
+    selection: Cell<Option<(usize, usize)>>,
+    caret_on_key: Option<usize>,
     input: Cell<bool>,
     baseline: bool,
     unfocused: Cell<bool>,
@@ -106,7 +109,11 @@ impl Window for Fake {
                 "Test"
             }
             .into(),
-            self.changed.get().to_string(),
+            if self.changed.get() {
+                self.edited_value.clone().unwrap_or_else(|| "true".into())
+            } else {
+                "false".into()
+            },
             Some(vec!["press", "set_value"]),
         );
         if self.inline_code {
@@ -115,7 +122,7 @@ impl Window for Fake {
                 1,
                 "AXRow".into(),
                 "Verification code".into(),
-                "987654".into(),
+                "987654".to_string(),
                 Some(vec!["press"]),
             );
         }
@@ -125,7 +132,7 @@ impl Window for Fake {
                 1,
                 "AXButton".into(),
                 "Delete".into(),
-                "".into(),
+                String::new(),
                 Some(vec!["press"]),
             );
             t.push(
@@ -133,7 +140,7 @@ impl Window for Fake {
                 1,
                 "AXRow".into(),
                 "Infosys application confirmation".into(),
-                "".into(),
+                String::new(),
                 Some(vec!["press"]),
             );
             t.push(
@@ -146,6 +153,9 @@ impl Window for Fake {
             );
         }
         t.locate_focus(|element| self.keyboard_focus.get() == Some(*element));
+        if self.changed.get() {
+            t.selection = self.selection.get();
+        }
         Ok(t)
     }
     fn same(a: &bool, b: &bool) -> bool {
@@ -158,6 +168,9 @@ impl Window for Fake {
         self.calls.set(self.calls.get() + 1);
         if matches!(action, Action::Key { key: Key::Tab }) && self.keyboard_focus.get().is_some() {
             self.keyboard_focus.set(Some(true));
+        }
+        if let (Action::Key { .. }, Some(offset)) = (action, self.caret_on_key) {
+            self.selection.set(Some((offset, 0)));
         }
         self.missing_reads.set(self.missing_after_press);
         if self.redraw_frame_on_dispatch {
@@ -362,7 +375,7 @@ fn ordinary_dialogs_titles_commands_and_search_values_do_not_change_capabilities
             1,
             role.into(),
             label.into(),
-            value.into(),
+            value.to_string(),
             Some(vec![action]),
         );
         assert!(!tree.protected, "{role} {label} {value}");
@@ -376,7 +389,7 @@ fn ordinary_dialogs_titles_commands_and_search_values_do_not_change_capabilities
         2,
         "AXStaticText".into(),
         "Delete".into(),
-        "".into(),
+        String::new(),
         Some(vec![]),
     );
     tree.push(
@@ -384,7 +397,7 @@ fn ordinary_dialogs_titles_commands_and_search_values_do_not_change_capabilities
         1,
         "AXButton".into(),
         "Confirm".into(),
-        "".into(),
+        String::new(),
         None,
     );
     let view = s.snapshot(tree, true).unwrap();
@@ -415,7 +428,7 @@ fn secure_roles_and_credential_fields_still_prevent_capture() {
             1,
             role.into(),
             label.into(),
-            "secret".into(),
+            "secret".to_string(),
             Some(vec!["set_value"]),
         );
         assert!(t.protected, "{role} {label}");
@@ -478,7 +491,7 @@ fn inline_passcode_hides_the_subtree_and_frame_without_blocking_a_sibling() {
             depth,
             "AXRow".into(),
             label.into(),
-            label.into(),
+            label.to_string(),
             Some(vec!["press"]),
         );
     }
@@ -529,7 +542,7 @@ fn a_private_title_cannot_disable_every_control_and_a_split_code_stays_private()
             depth,
             role.into(),
             label.into(),
-            "".into(),
+            String::new(),
             Some(vec!["press"]),
         );
     }
@@ -876,6 +889,234 @@ fn explicit_focus_survives_visual_churn_and_a_second_switch_without_replaying_in
     assert_eq!(s.act(3, None, Action::Focus {}).unwrap()["focused"], true);
     s.act(4, Some(1), Action::Press {}).unwrap();
     assert_eq!(s.target.calls.get(), 3);
+}
+
+#[test]
+fn selected_completion_keeps_control_without_submitting_or_replaying_the_edit() {
+    let mut s = session(Mode::Foreground, false);
+    let prefix = "https://mail.example.org/";
+    s.target.keyboard_focus.set(Some(false));
+    s.target.edited_value = Some(format!("{prefix}inbox"));
+    s.target.selection.set(Some((prefix.len(), 5)));
+    s.observe(false).unwrap();
+    let view = s
+        .act(
+            1,
+            Some(1),
+            Action::SetValue {
+                text: prefix.into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(view["edit"], "autocomplete");
+    assert_eq!(view["nodes"][0]["value"], format!("{prefix}inbox"));
+    assert_eq!(view["focusedRef"], 1);
+    assert!(!s.uncertain);
+    assert_eq!(s.target.calls.get(), 1);
+    s.act(2, None, Action::Key { key: Key::Enter }).unwrap();
+    assert_eq!(s.target.calls.get(), 2);
+}
+
+#[test]
+fn autocomplete_requires_the_entire_visible_suffix_in_utf16_on_the_focused_field() {
+    let mut target = Fake::default();
+    target.changed.set(true);
+    target.keyboard_focus.set(Some(false));
+    target.edited_value = Some("📬a🦀b".into());
+    let mut tree = target.read().unwrap();
+    let node = &tree.entries[0].0;
+    // Prefix and suffix each span two characters, three UTF-16 units, five bytes.
+    for range in [
+        None,
+        Some((2, 2)),
+        Some((5, 5)),
+        Some((3, 0)),
+        Some((3, 2)),
+        Some((3, 4)),
+    ] {
+        tree.selection = range;
+        assert_eq!(tree.edit_match(node, "📬a"), None, "{range:?}");
+    }
+    tree.selection = Some((3, 3));
+    assert_eq!(tree.edit_match(node, "📬a"), Some(EditMatch::Autocomplete));
+    assert_eq!(tree.edit_match(node, "📬x"), None);
+    tree.focused_ref = None;
+    assert_eq!(tree.edit_match(node, "📬a"), None);
+
+    for (prefix, suffix, expected) in [
+        ("", "mail".into(), None),
+        ("m", "ai\u{202e}l".into(), None),
+        ("m", "x".repeat(159), Some(EditMatch::Autocomplete)),
+        ("m", "x".repeat(160), None),
+    ] {
+        target.edited_value = Some(format!("{prefix}{suffix}"));
+        target
+            .selection
+            .set(Some((prefix.len(), suffix.encode_utf16().count())));
+        let tree = target.read().unwrap();
+        assert_eq!(
+            tree.edit_match(&tree.entries[0].0, prefix),
+            expected,
+            "{suffix:?}"
+        );
+    }
+}
+
+#[test]
+fn unavailable_readback_does_not_confirm_an_empty_edit() {
+    let mut tree = Fake::default().read().unwrap();
+    for (value, expected) in [(None, None), (Some(String::new()), Some(EditMatch::Exact))] {
+        tree.push(
+            true,
+            1,
+            "AXTextField".into(),
+            "Search".into(),
+            value,
+            Some(vec!["set_value"]),
+        );
+        assert_eq!(
+            tree.edit_match(&tree.entries.last().unwrap().0, ""),
+            expected
+        );
+    }
+}
+
+fn suggestion(mode: Mode, screenshots: bool) -> Session<Fake> {
+    let mut s = session(mode, screenshots);
+    s.target.keyboard_focus.set(Some(false));
+    s.target.edited_value = Some("mail.org".into());
+    s.target.selection.set(Some((4, 4)));
+    s
+}
+
+fn assert_suggestion_unconfirmed(mut s: Session<Fake>) {
+    let view = s
+        .act(
+            1,
+            Some(1),
+            Action::SetValue {
+                text: "mail".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(view["status"], "unconfirmed");
+    assert!(view.get("edit").is_none());
+    assert_eq!(
+        s.act(2, None, Action::Key { key: Key::Enter }),
+        Err(UNCERTAIN)
+    );
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn autocomplete_cannot_override_user_input_or_loss_of_focus() {
+    for blur in [false, true] {
+        let mut s = suggestion(Mode::Foreground, false);
+        s.target.input_on_dispatch = !blur;
+        s.target.blur_on_dispatch = blur;
+        s.observe(false).unwrap();
+        assert_suggestion_unconfirmed(s);
+    }
+}
+
+#[test]
+fn background_edit_needs_an_exact_value_even_when_the_window_is_frontmost() {
+    let mut s = suggestion(Mode::Background, false);
+    s.observe(false).unwrap();
+    assert_suggestion_unconfirmed(s);
+}
+
+fn selected_field(screenshots: bool) -> Session<Fake> {
+    let s = suggestion(Mode::Foreground, screenshots);
+    s.target.changed.set(true);
+    s.target.unchanged.set(true);
+    s
+}
+
+#[test]
+fn an_existing_suggestion_cannot_confirm_an_ineffective_edit() {
+    let mut s = selected_field(false);
+    s.observe(false).unwrap();
+    assert_suggestion_unconfirmed(s);
+}
+
+#[test]
+fn a_suggestion_already_selected_at_dispatch_is_not_an_edit_effect() {
+    let mut s = selected_field(false);
+    s.target.keyboard_focus.set(None);
+    s.target.selection.set(None);
+    s.observe(false).unwrap();
+    // The app focused the field and selected its suffix before the edit.
+    s.target.keyboard_focus.set(Some(false));
+    s.target.selection.set(Some((4, 4)));
+    assert_suggestion_unconfirmed(s);
+}
+
+#[test]
+fn enter_rejects_changed_selection_or_text_outside_the_preview() {
+    for change_text in [false, true] {
+        let mut s = selected_field(false);
+        let visible = "x".repeat(160);
+        if change_text {
+            s.target.edited_value = Some(format!("{visible}a"));
+        }
+        s.observe(false).unwrap();
+        if change_text {
+            s.target.edited_value = Some(format!("{visible}b"));
+        } else {
+            s.target.selection.set(Some((4, 0)));
+        }
+        assert_eq!(s.act(1, None, Action::Key { key: Key::Enter }), Err(STALE));
+        assert_eq!(s.target.calls.get(), 0);
+    }
+}
+
+#[test]
+fn a_selection_collapse_can_confirm_navigation_but_not_submission() {
+    for (key, offset) in [(Key::Left, 4), (Key::Right, 8), (Key::Enter, 8)] {
+        let mut s = selected_field(false);
+        s.target.caret_on_key = Some(offset);
+        s.observe(false).unwrap();
+        let view = s.act(1, None, Action::Key { key }).unwrap();
+        assert_eq!(view["nodes"][0]["value"], "mail.org");
+        assert_eq!(s.uncertain, matches!(key, Key::Enter), "{key:?}");
+        assert_eq!(s.target.calls.get(), 1);
+    }
+}
+
+#[test]
+fn caret_redraws_neither_block_nor_confirm_enter_on_a_known_field() {
+    let mut s = selected_field(true);
+    s.observe(true).unwrap();
+    s.target.frame.set(2);
+    s.target.redraw_frame_on_dispatch = true;
+    let view = s.act(1, None, Action::Key { key: Key::Enter }).unwrap();
+    assert_eq!(view["image"], "image1");
+    assert_eq!(view["status"], "unconfirmed");
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn verify_the_entire_edit_without_publishing_more_than_the_preview() {
+    let preview = "x".repeat(160);
+    for (requested, observed, confirmed) in [
+        ("🦀".repeat(512), "🦀".repeat(512), true),
+        (preview.clone(), format!("{preview}extra"), false),
+        ("mail".into(), "ma\u{202e}il".into(), false),
+    ] {
+        let mut s = session(Mode::Foreground, false);
+        let visible = clean(&observed);
+        s.target.edited_value = Some(observed);
+        s.observe(false).unwrap();
+        let view = s
+            .act(1, Some(1), Action::SetValue { text: requested })
+            .unwrap();
+        assert_eq!(view["nodes"][0]["value"], visible);
+        assert!(!view.to_string().contains("extra"));
+        assert!(!view.to_string().contains(&"🦀".repeat(161)));
+        assert_eq!(!s.uncertain, confirmed);
+        assert_eq!(s.target.calls.get(), 1);
+    }
 }
 
 #[test]

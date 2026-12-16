@@ -24,6 +24,12 @@ function sharedMode(mode, images) {
 }
 function recoveryState(reply, pause, mode, uncertain, matched, resumed) {
   if (uncertain) return { status: 'unconfirmed', actionSent: true, nextStep: handBack };
+  if (reply.result?.edit === 'autocomplete') {
+    return {
+      edit: 'autocomplete',
+      nextStep: 'The focused field selected an inline suggestion. Check the entire value at focusedRef, including the destination domain for a URL. Use Enter only if the full suggestion is intended. Otherwise replace it with set_value.',
+    };
+  }
   const unfocused = reply.result?.focused === false;
   const restricted = reply.result?.restricted || pause?.pause === 'restricted';
   const resume = restricted

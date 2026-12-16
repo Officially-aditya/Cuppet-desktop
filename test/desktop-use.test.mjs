@@ -719,6 +719,29 @@ test('Stop during a recovery delay cancels polling and keeps no stale snapshot',
   assert.deepEqual(f.requests.map(r => r.op), ['list', 'grant', 'observe']);
 });
 
+test('a selected completion prompts a destination check and remains editable without automatic submission', async t => {
+  const requested = 'https://mail.example';
+  const suggestion = requested + '.invalid/';
+  const f = scriptedDesktop(t, req => {
+    if (req.op === 'observe') return restoredView(1);
+    return req.snapshotId === 1 ? restoredView(2, {
+      focused: true, focusedRef: 1, edit: 'autocomplete',
+      nodes: [{ ref: 1, value: suggestion, actions: ['set_value'] }],
+    }) : restoredView(3);
+  });
+  const desktop = await f.send('foreground', false);
+  await desktop.execute(call('observe'));
+  const edit = (snapshotId, text) => desktop.execute(call('act', { snapshotId, action: 'set_value', ref: 1, text }));
+  const state = JSON.parse((await edit(1, requested)).output);
+  assert.equal(state.edit, 'autocomplete');
+  assert.equal(state.nodes[state.focusedRef - 1].value, suggestion);
+  assert.match(state.nextStep, /domain.*Enter.*set_value/);
+  assert.ok((await edit(state.snapshotId, requested + '/inbox')).success);
+  assert.deepEqual(f.requests.filter(r => r.op === 'act').map(r => r.input), [
+    { action: 'set_value', text: requested }, { action: 'set_value', text: requested + '/inbox' },
+  ]);
+});
+
 test('Enter goes through only on an approved foreground grant and cannot be used as a shortcut', async t => {
   for (const mode of ['observe', 'background', 'foreground']) {
     const f = scriptedDesktop(t, () => restoredView(1));

@@ -45,7 +45,10 @@ function runInbox(env, dir) {
     methods: {
       'searchMail:': {
         types: ['void', ['id']],
-        implementation: function () { searchButton.title = 'Results for ' + ObjC.unwrap(field.stringValue); },
+        implementation: function () {
+          searchButton.title = 'Results for ' + ObjC.unwrap(field.stringValue);
+          signal('search-submitted');
+        },
       },
       'deleteMail:': {
         types: ['void', ['id']],
@@ -73,6 +76,7 @@ function runInbox(env, dir) {
   button('Delete', 'deleteMail:', 100);
   button('Sign in', 'signIn:', 52);
   win.makeKeyAndOrderFront(null);
+  win.makeFirstResponder(field);
   const deadline = Date.now() + 60000;
   while (web.isLoading && Date.now() < deadline) {
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.03));
@@ -80,7 +84,15 @@ function runInbox(env, dir) {
   signal('ready');
   const secure = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(16, 52, 300, 26));
   secure.stringValue = 'fixture-secret-value';
+  // AXValue writes can bypass text delegate callbacks. Watch the field in
+  // the app's run loop and highlight just the proposed inline completion.
+  const prefix = '📬 pay';
+  const suffix = 'ment details';
   while (!has('quit') && Date.now() < deadline) {
+    if (ObjC.unwrap(field.stringValue) === prefix) {
+      field.stringValue = prefix + suffix;
+      field.currentEditor.setSelectedRange($.NSMakeRange(prefix.length, suffix.length));
+    }
     if (has('add-secure') && !has('secure-ready')) {
       // No password-related label. Detection must use the real AX subrole.
       win.contentView.addSubview(secure);

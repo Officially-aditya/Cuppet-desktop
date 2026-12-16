@@ -376,12 +376,26 @@ async function checkInbox(screenshots) {
     assert.ok(loaded(inbox), 'WebKit dialog did not load');
     assert.ok(!inbox.restricted);
     assert.ok(inbox.nodes.some(n => n.label === 'Application confirmation' || n.value === 'Application confirmation'));
-    const field = inbox.nodes.find(n => n.label === 'Search mail' && n.actions.includes('set_value'));
+    const searchField = view => view.nodes.find(n => n.label === 'Search mail' && n.actions.includes('set_value'));
+    const field = searchField(inbox);
     assert.ok(field, 'Missing editable search field');
-    const edited = await request(act(inbox, field, { action: 'set_value', text: 'payment confirmation' }));
+    assert.equal(inbox.focusedRef, field.ref);
+    // The emoji occupies two UTF-16 units in the field editor's selection.
+    const suggested = await request(act(inbox, field, { action: 'set_value', text: '📬 pay' }));
+    const completed = searchField(suggested);
+    assert.equal(completed?.value, '📬 payment details');
+    assert.equal(suggested.focusedRef, completed.ref);
+    assert.notEqual(suggested.status, 'unconfirmed');
+    assert.equal(suggested.edit, 'autocomplete');
+    assert.ok(!existsSync(join(dir, 'search-submitted')), 'Autocomplete must not submit a search');
+    const edited = await request(act(suggested, completed, { action: 'set_value', text: 'payment confirmation' }));
+    assert.notEqual(edited.status, 'unconfirmed');
+    assert.notEqual(edited.edit, 'autocomplete');
     assert.ok(edited.nodes.some(n => n.label === 'Search mail' && n.value === 'payment confirmation'));
+    assert.ok(!existsSync(join(dir, 'search-submitted')), 'Replacing the suggestion must not submit a search');
     const searched = await request({ op: 'act', snapshotId: edited.snapshotId, input: { action: 'key', key: 'enter' } });
     assert.ok(searched.nodes.some(n => n.label === 'Results for payment confirmation'), 'Enter must submit the search');
+    assert.ok(existsSync(join(dir, 'search-submitted')));
     const subject = searched.nodes.find(n => n.label === 'Open application confirmation' && n.actions.includes('press'));
     assert.ok(subject, 'Missing WebKit message button');
     const opened = await request(act(searched, subject, { action: 'press' }));
@@ -426,7 +440,7 @@ async function checkInbox(screenshots) {
     await waitForFixture('restored');
     await checkProtected(observeInbox);
     await checkProtected({ op: 'resume' });
-    console.log('Verified Enter search, WebKit dialog and AppKit button actions, sign-in handoff and stop on a still-protected resume.');
+    console.log('Verified inline autocomplete, replacement and Enter search, WebKit dialog and AppKit button actions, sign-in handoff and stop on a still-protected resume.');
   } finally {
     pipe.close();
   }

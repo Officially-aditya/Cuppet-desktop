@@ -2,6 +2,7 @@
 //! The parent owns the private pipes. Closing either pipe ends the session.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
@@ -169,7 +170,12 @@ struct Bounds {
 }
 struct Tree<E> {
     entries: Vec<(Node, E)>,
+    // Local readbacks by ref. A change outside the visible preview can make
+    // input stale, but cannot by itself prove that a button or key worked.
+    editable_values: BTreeMap<usize, String>,
     focused_ref: Option<usize>,
+    // Location and length in UTF-16 units on the focused editable control.
+    selection: Option<(usize, usize)>,
     protected: bool,
     bounds: Bounds,
     truncated: bool,
@@ -177,11 +183,19 @@ struct Tree<E> {
     // expose the same value again through several descendant nodes.
     redacted_depth: Option<u8>,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EditMatch {
+    Exact,
+    Autocomplete,
+}
+
 impl<E> Tree<E> {
     fn new(bounds: Bounds) -> Self {
         Self {
             entries: vec![],
+            editable_values: BTreeMap::new(),
             focused_ref: None,
+            selection: None,
             protected: false,
             bounds,
             truncated: false,
@@ -194,7 +208,7 @@ impl<E> Tree<E> {
         depth: u8,
         role: String,
         label: String,
-        value: String,
+        value: impl Into<Option<String>>,
         actions: Option<Vec<&'static str>>,
     ) {
         let editable = actions.as_ref().is_some_and(|a| a.contains(&"set_value"));
@@ -203,8 +217,10 @@ impl<E> Tree<E> {
             return;
         }
         self.redacted_depth = self.redacted_depth.filter(|parent| *parent < depth);
+        let readback = value.into();
+        let value = readback.as_deref().unwrap_or_default();
         let restricted =
-            self.redacted_depth.is_some() || safety::private_preview(&role, &label, &value);
+            self.redacted_depth.is_some() || safety::private_preview(&role, &label, value);
         // A tab title can itself contain a code. Hide the title without
         // treating the entire document as part of the same preview.
         if restricted
@@ -229,12 +245,17 @@ impl<E> Tree<E> {
             value: if restricted {
                 String::new()
             } else {
-                clean(&value)
+                clean(value)
             },
             enabled: actions.is_some(),
             actions: actions.unwrap_or_default(),
             restricted,
         };
+        if editable && !restricted {
+            if let Some(text) = readback {
+                self.editable_values.insert(node.index, text);
+            }
+        }
         self.entries.push((node, element));
     }
     fn locate_focus(&mut self, matches: impl Fn(&E) -> bool) {
@@ -249,6 +270,29 @@ impl<E> Tree<E> {
     }
     fn nodes(&self) -> Vec<&Node> {
         self.entries.iter().map(|(n, _)| n).collect()
+    }
+    fn edit_match(&self, node: &Node, text: &str) -> Option<EditMatch> {
+        let value = self.editable_values.get(&node.index)?.as_str();
+        if value == text {
+            return Some(EditMatch::Exact);
+        }
+        // A prefix alone could be an old value, a different URL, or an
+        // unrelated edit. Require an inline suggestion selected end to end.
+        let suffix = value.strip_prefix(text)?;
+        if text.is_empty() || self.focused_ref != Some(node.index) || value != node.value {
+            return None;
+        }
+        let range = (text.encode_utf16().count(), suffix.encode_utf16().count());
+        (self.selection == Some(range)).then_some(EditMatch::Autocomplete)
+    }
+    fn selected_field(&self) -> Option<&E> {
+        let r = self.focused_ref?;
+        let (start, len) = self.selection?;
+        let value = self.editable_values.get(&r)?;
+        if start.checked_add(len)? > value.encode_utf16().count() {
+            return None;
+        }
+        Some(&self.entries[r - 1].1)
     }
 }
 trait Window: Sized {
@@ -423,7 +467,8 @@ impl<W: Window> Session<W> {
         // Some pointer and key actions only change pixels. Allow a short
         // redraw before taking the single result frame. Missing controls
         // still get the full read budget, even for these actions.
-        let effect_deadline = if frame.is_some() && element.is_none() {
+        let field_key = matches!(action, Action::Key { .. }) && before.selected_field().is_some();
+        let effect_deadline = if frame.is_some() && element.is_none() && !field_key {
             start + READ_SETTLE_TIMEOUT
         } else {
             deadline
@@ -434,15 +479,43 @@ impl<W: Window> Session<W> {
             let (tree, interrupted) = self.read_when_ready(deadline, Some(action))?;
             let interrupted =
                 interrupted || self.target.check_control(self.mode, focusing).is_err();
+            let edit = match action {
+                Action::SetValue { text } => element.and_then(|target| {
+                    let (node, _) = tree
+                        .entries
+                        .iter()
+                        .find(|(n, e)| n.actions.contains(&"set_value") && W::same(e, target))?;
+                    let matched = tree.edit_match(node, text)?;
+                    if matched == EditMatch::Autocomplete {
+                        let (old, _) = before.entries.iter().find(|(n, e)| {
+                            n.actions.contains(&"set_value") && W::same(e, target)
+                        })?;
+                        if self.mode != Mode::Foreground
+                            || before.editable_values.get(&old.index)
+                                == tree.editable_values.get(&node.index)
+                                && before.edit_match(old, text) == Some(matched)
+                        {
+                            return None;
+                        }
+                    }
+                    Some(matched)
+                }),
+                _ => None,
+            };
             let ready = match action {
                 Action::Focus {} => true,
-                // A redraw elsewhere cannot confirm a field edit. Wait for
-                // the requested value on the same retained element.
-                Action::SetValue { text } => element.is_some_and(|target| {
-                    tree.entries
-                        .iter()
-                        .any(|(n, e)| n.value == *text && W::same(e, target))
-                }),
+                Action::SetValue { .. } => edit.is_some(),
+                // Moving the caret can dismiss a suggestion without a redraw.
+                Action::Key {
+                    key: Key::Left | Key::Right | Key::Home | Key::End,
+                } if before.selection != tree.selection
+                    && before
+                        .selected_field()
+                        .zip(tree.selected_field())
+                        .is_some_and(|(a, b)| W::same(a, b)) =>
+                {
+                    true
+                }
                 // Tab can move keyboard focus without changing any text.
                 Action::Key { key: Key::Tab }
                     if tree.focused_ref.is_some() && before.focused_ref != tree.focused_ref =>
@@ -456,13 +529,25 @@ impl<W: Window> Session<W> {
                 delay = (delay * 2).min(Duration::from_millis(500)).min(remaining);
                 continue;
             }
-            let view = self.snapshot(tree, frame.is_some())?;
+            let mut view = self.snapshot(tree, frame.is_some())?;
             let interrupted =
                 interrupted || self.target.check_control(self.mode, focusing).is_err();
             let verified = match action {
                 // The exact field value remains verifiable after a focus switch.
-                Action::SetValue { .. } => ready,
+                Action::SetValue { .. } => match edit {
+                    Some(EditMatch::Exact) => true,
+                    Some(EditMatch::Autocomplete)
+                        if !interrupted && view["focusedRef"].is_number() =>
+                    {
+                        view["edit"] = json!("autocomplete");
+                        true
+                    }
+                    _ => false,
+                },
                 Action::Focus {} => !interrupted && view["focused"] == true,
+                // The caret blink that we ignore before dispatch must not
+                // confirm a submission after dispatch either.
+                Action::Key { .. } if field_key => !interrupted && ready,
                 _ => {
                     !interrupted
                         && (ready || view["image"].as_str().is_some_and(|new| Some(new) != frame))
@@ -503,7 +588,7 @@ impl<W: Window> Session<W> {
         // animate or rebuild its controls while the user switches windows.
         if matches!(action, Action::Key { .. }) {
             // A form can move focus without changing the visible labels.
-            if before.focused_ref != now.focused_ref {
+            if before.focused_ref != now.focused_ref || before.selection != now.selection {
                 return Err(STALE);
             }
             if let Some(r) = now.focused_ref {
@@ -512,7 +597,11 @@ impl<W: Window> Session<W> {
                 }
             }
         }
-        if !focusing && (before.bounds != now.bounds || before.nodes() != now.nodes()) {
+        if !focusing
+            && (before.bounds != now.bounds
+                || before.nodes() != now.nodes()
+                || before.editable_values != now.editable_values)
+        {
             return Err(STALE);
         }
         let b = now.bounds;
@@ -550,7 +639,10 @@ impl<W: Window> Session<W> {
             if reference.is_some() || self.mode != Mode::Foreground {
                 return Err(DENIED);
             }
-            if let Some(previous) = frame.as_ref().filter(|_| !focusing) {
+            // In a verified text field the caret can blink between frames.
+            // Its identity, value and selection were all rechecked above.
+            let field_key = matches!(action, Action::Key { .. }) && now.selected_field().is_some();
+            if let Some(previous) = frame.as_ref().filter(|_| !focusing && !field_key) {
                 if self.target.capture(b)? != *previous {
                     return Err(STALE);
                 }
@@ -575,7 +667,7 @@ impl<W: Window> Session<W> {
             self.uncertain = false;
         }
         let (mut after, verified) =
-            match self.observe_effect(&before, &action, element, frame.as_deref()) {
+            match self.observe_effect(&now, &action, element, frame.as_deref()) {
                 Ok(result) => result,
                 // Navigating to a login page is an observable change. Discard
                 // the private tree and require a local handoff. An interrupted
@@ -608,7 +700,9 @@ impl<W: Window> Session<W> {
                 json!("Wait for the user to finish, then observe again before acting");
             return Ok(after);
         }
-        after["outcome"] = json!(if verified {
+        after["outcome"] = json!(if after["edit"] == "autocomplete" {
+            "The field added a selected suggestion. Check the full focused value before using Enter"
+        } else if verified {
             "Observed UI change. Verify the intended effect before continuing"
         } else {
             UNCONFIRMED
