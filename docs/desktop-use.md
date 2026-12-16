@@ -23,7 +23,9 @@ Switching windows or typing does not end sharing. Choose **Background** to keep 
 
 If you interact between observation and a foreground action, Cuppet discards the pending action and asks for a fresh view of the controls. The tool reports `status: "paused"` and `actionSent: false`. The agent should follow `nextStep` and reassess the task after you finish. Pointer input requires a new screenshot. In background mode, input in another window can continue. Linux pauses background actions while the shared window is active. If input interrupts an action already in progress, the agent must hand back control whenever the result is uncertain.
 
-On macOS a hidden app can still supply a screenshot of the approved window. If the system cannot supply a usable frame, the agent can continue with accessible controls. A minimized window or a temporary gap in the accessibility tree pauses access until the **same** window is restored. Closing the window, revoking permission or pressing Stop ends sharing. Restoring a window does not reset the time or snapshot limits.
+On macOS a hidden app can still supply a screenshot of the approved window. If the system cannot supply a usable frame, the agent can continue with accessible controls. When switching tabs or Spaces briefly interrupts an observation, Cuppet retries reading the **same** window for up to 750 ms. After an action, those retries share the existing three-second verification period. Cuppet discards incomplete reads and never repeats the input.
+
+If the pause persists, the tool distinguishes a minimized window, a missing window, unavailable window geometry and a change to accessible controls. Restore a minimized window from the Dock. If macOS has stopped listing the window, bring that same window back into view. Closing the window, revoking permission or pressing Stop ends sharing. Restoring a window does not reset the time or snapshot limits.
 
 ## Platform limits
 

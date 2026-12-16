@@ -21,13 +21,27 @@ const LOST: &str = "Window closed, changed, or no longer accessible";
 const DENIED: &str = "Desktop action denied";
 const STALE: &str = "Stale snapshot. Observe again";
 const WINDOW_PENDING: &str =
-    "Window still shared. Waiting for the selected window to settle or be restored. Observe again";
+    "Window still shared. The app is rebuilding its accessible controls. Wait and observe again";
+const WINDOW_UNLISTED: &str =
+    "Window still shared. macOS is not listing the selected window. Bring the same window into view";
+const WINDOW_MINIMIZED: &str =
+    "Window still shared. The selected window is minimized. Restore it from the Dock before observing again";
+const WINDOW_BOUNDS: &str =
+    "Window still shared. macOS cannot read its position or size. Wait for the window to settle";
 const UNFOCUSED: &str = "Window still shared. No input sent. Observe again. Foreground actions need the selected window in front. Wait for the user or use focus when they are idle";
 const INTERRUPTED: &str = "Window still shared. User input interrupted control before dispatch. Wait for the user to finish, then observe again before acting";
 const NO_FRAME: &str = "Window still shared. Use the accessible controls for now. Observe again for a fresh screenshot before any pointer action";
 const UNCERTAIN: &str = "Action outcome uncertain. Do not repeat. Hand back to the user";
 const EFFECT_TIMEOUT: Duration = Duration::from_secs(3);
+const READ_SETTLE_TIMEOUT: Duration = Duration::from_millis(750);
 const LIMIT: usize = 256;
+
+fn window_paused(error: &str) -> bool {
+    matches!(
+        error,
+        WINDOW_PENDING | WINDOW_UNLISTED | WINDOW_MINIMIZED | WINDOW_BOUNDS
+    )
+}
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -288,21 +302,56 @@ impl<W: Window> Session<W> {
     }
     fn observe(&mut self, image: bool) -> Result<Value> {
         self.previous = None;
-        self.check()?;
         if image && !self.screenshots {
             return Err("Screenshots were not approved");
         }
-        // Mark before reading so input during a slow tree walk or capture
-        // invalidates actions based on this snapshot too.
-        if self.mode != Mode::Observe {
-            self.target.mark_input();
-        }
-        let tree = self.read_tree()?;
+        let tree = self
+            .read_when_ready(Instant::now() + READ_SETTLE_TIMEOUT, None)?
+            .0;
         let mut view = self.snapshot(tree, image)?;
         if self.uncertain {
             view["status"] = json!("unconfirmed");
         }
         Ok(view)
+    }
+    // A tab or Space transition can temporarily hide the window or remove a
+    // child mid-walk. Discard that entire read. Never retry input or relax
+    // identity checks, and keep the input baseline across failed reads.
+    fn read_when_ready(
+        &mut self,
+        deadline: Instant,
+        after_action: Option<&Action>,
+    ) -> Result<(Tree<W::Element>, bool)> {
+        let mut started = false;
+        let mut interrupted = false;
+        let mut delay = Duration::from_millis(50);
+        loop {
+            let result = self.check().and_then(|_| {
+                if !started {
+                    if let Some(action) = after_action {
+                        let focusing = matches!(action, Action::Focus {});
+                        interrupted = self.target.check_control(self.mode, focusing).is_err();
+                    }
+                    if self.mode != Mode::Observe {
+                        self.target.mark_input();
+                    }
+                    started = true;
+                }
+                self.read_tree()
+            });
+            match result {
+                Ok(tree) => return Ok((tree, interrupted)),
+                Err(error @ (WINDOW_PENDING | WINDOW_UNLISTED | WINDOW_BOUNDS)) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(error);
+                    }
+                    std::thread::sleep(delay.min(remaining));
+                    delay = (delay * 2).min(Duration::from_millis(250));
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
     fn read_tree(&self) -> Result<Tree<W::Element>> {
         let tree = self.target.read()?;
@@ -355,12 +404,7 @@ impl<W: Window> Session<W> {
         let mut delay = Duration::from_millis(130);
         loop {
             std::thread::sleep(delay);
-            self.check()?;
-            let interrupted = self.target.check_control(self.mode, focusing).is_err();
-            // Each candidate view needs its own input baseline, including
-            // background views made while the user works in another app.
-            self.target.mark_input();
-            let tree = self.read_tree()?;
+            let (tree, interrupted) = self.read_when_ready(deadline, Some(action))?;
             let interrupted =
                 interrupted || self.target.check_control(self.mode, focusing).is_err();
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -451,7 +495,7 @@ impl<W: Window> Session<W> {
         if let Err(error) = self.target.perform(element, &action, b, self.mode) {
             // Backends only report these before dispatch. A partial sequence
             // must never be retried, even if focus returns.
-            if matches!(error, INTERRUPTED | UNFOCUSED | STALE | WINDOW_PENDING) {
+            if matches!(error, INTERRUPTED | UNFOCUSED | STALE) || window_paused(error) {
                 self.uncertain = false;
                 return Err(error);
             }
@@ -599,7 +643,7 @@ fn response(result: Result<Value>) -> Value {
                 UNFOCUSED => "focus",
                 INTERRUPTED => "input",
                 NO_FRAME => "frame",
-                WINDOW_PENDING => "window",
+                _ if window_paused(error) => "window",
                 _ => return json!({"ok":false,"error":error,"fatal":true}),
             };
             json!({"ok":false,"error":error,"fatal":false,"pause":reason})

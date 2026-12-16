@@ -555,10 +555,13 @@ impl Window for Target {
             return Err(LOST);
         }
         let pid = self.app.processIdentifier();
-        if !self.ax.windows(pid).iter().any(|w| self.window.same(w)) {
-            // AXWindows can omit a window during the switch between Spaces.
-            // Do not read or act until this exact handle reappears. A closed
-            // or invalidated AX window can no longer report its role.
+        let listed = self
+            .ax
+            .children("AXWindows")
+            .iter()
+            .any(|w| self.window.same(w));
+        if !listed {
+            // A closed or invalidated AX window can no longer report its role.
             let mut owner = 0;
             if unsafe { AXUIElementGetPid(self.window.0, &mut owner) } != 0
                 || owner != pid
@@ -566,14 +569,22 @@ impl Window for Target {
             {
                 return Err(LOST);
             }
-            return Err(WINDOW_PENDING);
         }
         if self
             .window
             .attr("AXMinimized")
             .is_some_and(|m| unsafe { m.0 == kCFBooleanTrue })
         {
-            return Err(WINDOW_PENDING);
+            return Err(WINDOW_MINIMIZED);
+        }
+        // During a Space or tab switch AXWindows can contain other windows
+        // while omitting this one. Accept main/focused only when it is the
+        // exact retained AX object, never a replacement with the same title.
+        if !listed
+            && !self.ax.matches("AXMainWindow", &self.window)
+            && !self.ax.matches("AXFocusedWindow", &self.window)
+        {
+            return Err(WINDOW_UNLISTED);
         }
         Ok(())
     }
@@ -587,13 +598,13 @@ impl Window for Target {
         Ok(self.inputs != inputs())
     }
     fn read(&self) -> Result<Tree<Handle>> {
-        let mut t = Tree::new(self.window.bounds().map_err(|_| WINDOW_PENDING)?);
+        let mut t = Tree::new(self.window.bounds().map_err(|_| WINDOW_BOUNDS)?);
         Self::walk(&mut t, self.window.clone(), 0)?;
         Ok(t)
     }
     fn perform(&self, e: Option<&Handle>, a: &Action, b: Bounds, mode: Mode) -> Result<()> {
         self.guard()?;
-        if self.window.bounds().map_err(|_| WINDOW_PENDING)? != b {
+        if self.window.bounds().map_err(|_| WINDOW_BOUNDS)? != b {
             return Err(STALE);
         }
         if let Some(e) = e {
@@ -740,7 +751,7 @@ impl Window for Target {
             if !CGPreflightScreenCaptureAccess() || self.window.window_id()? != id {
                 return Err(LOST);
             }
-            if self.window.bounds().map_err(|_| WINDOW_PENDING)? != b {
+            if self.window.bounds().map_err(|_| WINDOW_BOUNDS)? != b {
                 return Err(STALE);
             }
             image

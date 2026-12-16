@@ -163,6 +163,7 @@ async function checkPicker(visible) {
       const paused = await pipe.request({ op: 'observe' });
       assert.equal(paused.fatal, false);
       assert.equal(paused.pause, 'window');
+      assert.match(paused.error, /minimized.*Dock/);
       assert.equal(paused.result, undefined);
       signal('restore');
       const restored = await pipe.request({ op: 'observe' });

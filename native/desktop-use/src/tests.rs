@@ -20,6 +20,10 @@ struct Fake {
     frame: Cell<u8>,
     unchanged: Cell<bool>,
     delayed_reads: Cell<usize>,
+    missing_reads: Cell<usize>,
+    missing_after_press: usize,
+    input_while_missing: bool,
+    lose_while_missing: bool,
     interrupt_on_change: bool,
     sensitive_on_change: bool,
     captures: Cell<usize>,
@@ -43,6 +47,16 @@ impl Window for Fake {
         "Sa\nfa\u{202e}ri".into()
     }
     fn read(&self) -> Result<Tree<bool>> {
+        if self.missing_reads.get() > 0 {
+            self.missing_reads.set(self.missing_reads.get() - 1);
+            if self.input_while_missing {
+                self.input.set(true);
+            }
+            if self.lose_while_missing {
+                self.lost.set(true);
+            }
+            return Err(WINDOW_PENDING);
+        }
         if self.calls.get() > 0 && self.delayed_reads.get() > 0 {
             self.delayed_reads.set(self.delayed_reads.get() - 1);
             if self.delayed_reads.get() == 0 {
@@ -84,6 +98,7 @@ impl Window for Fake {
     }
     fn perform(&self, _: Option<&bool>, action: &Action, _: Bounds, _: Mode) -> Result<()> {
         self.calls.set(self.calls.get() + 1);
+        self.missing_reads.set(self.missing_after_press);
         if matches!(action, Action::Focus {}) {
             self.unfocused.set(false);
         } else if !self.unchanged.get() && self.delayed_reads.get() == 0 {
@@ -249,6 +264,9 @@ fn only_transient_pre_dispatch_errors_keep_the_pipe_open() {
         (UNFOCUSED, "focus"),
         (NO_FRAME, "frame"),
         (WINDOW_PENDING, "window"),
+        (WINDOW_UNLISTED, "window"),
+        (WINDOW_MINIMIZED, "window"),
+        (WINDOW_BOUNDS, "window"),
     ] {
         let reply = response(Err(error));
         assert_eq!(reply["fatal"], false);
@@ -276,6 +294,73 @@ fn temporarily_missing_controls_never_revive_a_consumed_snapshot() {
     s.observe(false).unwrap();
     s.act(2, Some(1), Action::Press {}).unwrap();
     assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn temporary_gaps_during_observation_or_navigation_only_retry_reads() {
+    let mut s = session(Mode::Background, false);
+    s.target.missing_reads.set(2);
+    s.target.missing_after_press = 2;
+    let initial = s.observe(false).unwrap();
+    assert_eq!(initial["snapshotId"], 1);
+    assert_eq!(s.target.calls.get(), 0);
+    let result = s.act(1, Some(1), Action::Press {}).unwrap();
+    assert_eq!(result["snapshotId"], 2);
+    assert_eq!(result["nodes"][0]["value"], "true");
+    assert!(!s.uncertain);
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn takeover_during_a_gap_cannot_validate_or_repeat_a_press() {
+    let mut s = session(Mode::Foreground, false);
+    s.target.missing_after_press = 1;
+    s.target.input_while_missing = true;
+    s.observe(false).unwrap();
+    let result = s.act(1, Some(1), Action::Press {}).unwrap();
+    assert_eq!(result["status"], "unconfirmed");
+    assert_eq!(s.act(2, Some(1), Action::Press {}), Err(UNCERTAIN));
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn incomplete_reads_cannot_outlive_a_grant_or_expose_sensitive_controls() {
+    for lost in [true, false] {
+        let mut s = session(Mode::Background, true);
+        s.observe(false).unwrap();
+        s.target.lose_while_missing = lost;
+        s.target.secret.set(!lost);
+        s.target.missing_reads.set(1);
+        assert_eq!(
+            s.observe(true),
+            Err(if lost {
+                LOST
+            } else {
+                "Sensitive control detected. Hand back to the user"
+            })
+        );
+        assert!(s.previous.is_none());
+        assert_eq!(s.count, 1);
+        assert_eq!(s.target.captures.get(), 0);
+    }
+}
+
+#[test]
+fn persistent_gaps_are_bounded_and_never_redispatch_input() {
+    let mut s = session(Mode::Background, false);
+    s.observe(false).unwrap();
+    s.target.missing_reads.set(usize::MAX);
+    assert_eq!(s.observe(false), Err(WINDOW_PENDING));
+    assert!(s.previous.is_none());
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(STALE));
+    assert_eq!(s.target.calls.get(), 0);
+    s.target.missing_reads.set(0);
+    s.target.missing_after_press = usize::MAX;
+    s.observe(false).unwrap();
+    assert_eq!(s.act(2, Some(1), Action::Press {}), Err(UNCERTAIN));
+    assert_eq!(s.target.calls.get(), 1);
+    assert!(s.uncertain);
+    assert_eq!(s.count, 2);
 }
 
 #[test]
