@@ -7,6 +7,10 @@ struct Fake {
     changed: Cell<bool>,
     lost: Cell<bool>,
     lose_access_on_capture: bool,
+    secure_on_capture: bool,
+    truncate_on_capture: bool,
+    truncated: Cell<bool>,
+    focus_lost_on_capture: bool,
     replaced: Cell<bool>,
     secret: Cell<bool>,
     inbox: bool,
@@ -30,6 +34,8 @@ struct Fake {
     delayed_reads: Cell<usize>,
     missing_reads: Cell<usize>,
     missing_after_press: usize,
+    control_title: Option<String>,
+    clock: bool,
     input_while_missing: bool,
     lose_while_missing: bool,
     redraw_while_waiting: bool,
@@ -106,7 +112,7 @@ impl Window for Fake {
             if self.redraw_while_waiting && self.calls.get() > 0 {
                 "Loading"
             } else {
-                "Test"
+                self.control_title.as_deref().unwrap_or("Test")
             }
             .into(),
             if self.changed.get() {
@@ -152,7 +158,18 @@ impl Window for Fake {
                 Some(vec!["set_value"]),
             );
         }
+        if self.clock {
+            t.push(
+                true,
+                0,
+                "AXStaticText".into(),
+                "Clock".into(),
+                self.calls.get().to_string(),
+                Some(vec![]),
+            );
+        }
         t.locate_focus(|element| self.keyboard_focus.get() == Some(*element));
+        t.truncated = self.truncated.get();
         if self.changed.get() {
             t.selection = self.selection.get();
         }
@@ -211,6 +228,15 @@ impl Window for Fake {
         self.captures.set(self.captures.get() + 1);
         if self.lose_access_on_capture {
             self.lost.set(true);
+        }
+        if self.secure_on_capture {
+            self.secret.set(true);
+        }
+        if self.truncate_on_capture {
+            self.truncated.set(true);
+        }
+        if self.focus_lost_on_capture {
+            self.keyboard_focus.set(None);
         }
         if self.no_frame.get() {
             return Err(NO_FRAME);
@@ -442,6 +468,7 @@ fn secure_roles_and_credential_fields_still_prevent_capture() {
 fn foreground_inbox_supports_enter_and_visual_input_with_a_fresh_snapshot() {
     let mut s = session(Mode::Foreground, true);
     s.target.inbox = true;
+    s.target.keyboard_focus.set(Some(false));
     for input in [
         json!({"action":"key", "key":"enter"}),
         json!({"action":"key", "key":"tab"}),
@@ -552,6 +579,220 @@ fn a_private_title_cannot_disable_every_control_and_a_split_code_stays_private()
     }
     assert_eq!(view["nodes"][4]["actions"], json!(["press"]));
     assert_eq!(s.target.captures.get(), 0);
+}
+
+#[test]
+fn code_formats_hide_text_and_pixels_without_restricting_ordinary_numbers() {
+    for (label, value) in [
+        ("Your verification code is 987654", ""),
+        ("987654 is your verification code", ""),
+        ("Your verification code for Example is 987654", ""),
+        ("Your verification code is 9 8 7 6 5 4", ""),
+        ("Your verification code is ９８７６５４", ""),
+        ("Your verification code for Example", "987-654"),
+        ("", "Use ۹۸۷۶۵۴ as your one-time password"),
+    ] {
+        let mut s = session(Mode::Observe, true);
+        let mut tree = s.target.read().unwrap();
+        for (name, text) in [
+            (label, value),
+            ("Payment receipt 987654", ""),
+            ("OTP help", ""),
+        ] {
+            tree.push(
+                true,
+                1,
+                "AXStaticText".into(),
+                name.into(),
+                text.to_string(),
+                Some(vec![]),
+            );
+        }
+        let view = s.snapshot(tree, true).unwrap();
+        assert_eq!(view["nodes"][1]["label"], "", "{label}");
+        assert_eq!(view["nodes"][1]["value"], "", "{value}");
+        assert_eq!(view["nodes"][1]["restricted"], true);
+        assert_eq!(view["nodes"][2]["label"], "Payment receipt 987654");
+        assert_eq!(view["nodes"][3]["label"], "OTP help");
+        assert!(view.get("image").is_none());
+        assert_eq!(s.target.captures.get(), 0);
+    }
+}
+
+#[test]
+fn caption_and_number_siblings_in_either_order_clear_readbacks_and_controls() {
+    for digits in [
+        vec!["987654"],
+        vec!["987", "654"],
+        vec!["9", "8", "7", "6", "5", "4"],
+    ] {
+        for reverse in [false, true] {
+            let mut s = session(Mode::Observe, true);
+            let mut tree = s.target.read().unwrap();
+            let mut fragments = digits.clone();
+            fragments.insert(if reverse { digits.len() } else { 0 }, "Verification code");
+            let nested = digits.len() > 1;
+            for text in &fragments {
+                let caption = *text == "Verification code";
+                tree.push(
+                    true,
+                    1,
+                    "AXStaticText".into(),
+                    if nested {
+                        format!("{text}\n")
+                    } else {
+                        (*text).to_string()
+                    },
+                    if caption {
+                        String::new()
+                    } else {
+                        format!("{text}\n")
+                    },
+                    Some(if caption {
+                        vec![]
+                    } else {
+                        vec!["press", "set_value"]
+                    }),
+                );
+                if nested && !caption {
+                    tree.push(
+                        true,
+                        2,
+                        "AXStaticText".into(),
+                        (*text).to_string(),
+                        String::new(),
+                        Some(vec![]),
+                    );
+                }
+            }
+            let end = tree.entries.len();
+            tree.push(
+                false,
+                1,
+                "AXCheckBox".into(),
+                "Open receipt".into(),
+                "1".to_string(),
+                Some(vec!["press"]),
+            );
+            tree.push(
+                false,
+                1,
+                "AXStaticText".into(),
+                "123456".into(),
+                String::new(),
+                Some(vec![]),
+            );
+            for (node, _) in &tree.entries[1..end] {
+                if node.label == "Verification code" {
+                    continue;
+                }
+                assert!(node.restricted);
+                assert!(!node.enabled && node.actions.is_empty());
+                assert!(node.label.is_empty() && node.value.is_empty());
+                assert!(!tree.editable_values.contains_key(&node.index));
+                assert!(!tree.original_texts.contains_key(&node.index));
+            }
+            let view = s.snapshot(tree, true).unwrap();
+            assert!(view.get("image").is_none());
+            assert_eq!(view["nodes"][end]["actions"], json!(["press"]));
+            assert_eq!(view["nodes"][end + 1]["label"], "123456");
+        }
+    }
+}
+
+#[test]
+fn secure_prompt_during_capture_discards_observation_and_blocks_dispatch() {
+    for action in [
+        None,
+        Some(Action::Click { x: 1, y: 1 }),
+        Some(Action::Key { key: Key::Enter }),
+    ] {
+        let mut s = session(Mode::Foreground, true);
+        s.target.keyboard_focus.set(Some(false));
+        s.observe(true).unwrap();
+        s.target.secure_on_capture = true;
+        let result = match action {
+            Some(input) => s.act(1, None, input),
+            None => s.observe(true),
+        };
+        assert_eq!(result, Err(SENSITIVE));
+        assert_eq!(s.target.calls.get(), 0);
+        assert!(s.previous.is_none());
+        assert_eq!(s.count, 1);
+    }
+}
+
+#[test]
+fn secure_prompt_during_result_capture_preserves_dispatch_status_without_replay() {
+    let mut s = session(Mode::Foreground, true);
+    s.observe(true).unwrap();
+    s.target.secure_on_capture = true;
+    let reply = response(s.act(1, Some(1), Action::Press {}));
+    assert_eq!(reply["pause"], "sensitive");
+    assert_eq!(reply["actionSent"], true);
+    assert!(reply.get("result").is_none() && s.previous.is_none());
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn incomplete_walk_withholds_pixels_and_blocks_enter_even_with_a_visible_focus() {
+    let mut s = session(Mode::Foreground, true);
+    s.target.keyboard_focus.set(Some(false));
+    s.target.truncate_on_capture = true;
+    assert_eq!(s.observe(true), Err(WINDOW_PENDING));
+    assert!(s.previous.is_none());
+    let view = s.observe(true).unwrap();
+    assert!(view.get("image").is_none());
+    assert!(view["screenshotError"]
+        .as_str()
+        .unwrap()
+        .contains("incomplete"));
+    assert_eq!(view["truncated"], true);
+    assert_eq!(view["focusedRef"], 1);
+    assert_eq!(s.target.captures.get(), 1);
+    assert_eq!(
+        s.act(1, None, Action::Key { key: Key::Enter }),
+        Err(RESTRICTED)
+    );
+    assert_eq!(s.target.calls.get(), 0);
+    let view = s.observe(true).unwrap();
+    assert_eq!(view["nodes"][0]["enabled"], true);
+    s.act(2, Some(1), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn enter_requires_visible_safe_focus_but_restricted_views_still_allow_navigation() {
+    for focus in [None, Some(true)] {
+        let mut s = session(Mode::Foreground, true);
+        s.target.inline_code = focus.is_some();
+        s.target.keyboard_focus.set(focus);
+        let view = s.observe(true).unwrap();
+        assert!(view.get("focusedRef").is_none());
+        assert_eq!(
+            s.act(1, None, Action::Key { key: Key::Enter }),
+            Err(RESTRICTED)
+        );
+        assert_eq!(s.target.calls.get(), 0);
+        s.observe(false).unwrap();
+        s.act(2, None, Action::Key { key: Key::Tab }).unwrap();
+        s.target.keyboard_focus.set(Some(false));
+        s.observe(false).unwrap();
+        s.act(4, None, Action::Key { key: Key::Enter }).unwrap();
+        assert_eq!(s.target.calls.get(), 2);
+    }
+    let mut s = session(Mode::Foreground, true);
+    s.target.keyboard_focus.set(Some(false));
+    let mut disabled = s.target.read().unwrap();
+    disabled.entries[0].0.enabled = false;
+    assert!(!disabled.can_enter());
+    s.observe(true).unwrap();
+    s.target.focus_lost_on_capture = true;
+    assert_eq!(
+        s.act(1, None, Action::Key { key: Key::Enter }),
+        Err(RESTRICTED)
+    );
+    assert_eq!(s.target.calls.get(), 0);
 }
 
 #[test]
@@ -1250,8 +1491,110 @@ fn modes_and_bounds() {
     }
 }
 #[test]
+fn a_relabelled_target_outside_the_preview_invalidates_a_pending_press() {
+    let mut s = session(Mode::Background, false);
+    let prefix = "界".repeat(160);
+    s.target.control_title = Some(format!("{prefix}old"));
+    let view = s.observe(false).unwrap();
+    assert_eq!(view["nodes"][0]["label"], prefix);
+    assert!(!view.to_string().contains("old"));
+    s.target.control_title = Some(format!("{prefix}new"));
+    assert_eq!(s.act(1, Some(1), Action::Press {}), Err(STALE));
+    assert_eq!(s.target.calls.get(), 0);
+    s.observe(false).unwrap();
+    s.act(2, Some(1), Action::Press {}).unwrap();
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn a_clock_tick_and_repaint_cannot_confirm_a_noop_press() {
+    let mut s = session(Mode::Foreground, true);
+    s.target.clock = true;
+    s.target.unchanged.set(true);
+    s.target.redraw_frame_on_dispatch = true;
+    s.observe(true).unwrap();
+    let view = s.act(1, Some(1), Action::Press {}).unwrap();
+    assert_eq!(view["nodes"][1]["value"], "1");
+    assert_eq!(view["image"], "image1");
+    assert_eq!(view["status"], "unconfirmed");
+    assert_eq!(s.observe(false).unwrap()["status"], "unconfirmed");
+    assert_eq!(s.act(3, Some(1), Action::Press {}), Err(UNCERTAIN));
+    assert_eq!(s.target.calls.get(), 1);
+}
+
+#[test]
+fn verification_distinguishes_passive_changes_other_buttons_and_navigation() {
+    let target = Fake {
+        clock: true,
+        ..Default::default()
+    };
+    let before = target.read().unwrap();
+    target.calls.set(1);
+    let mut after = target.read().unwrap();
+    let effect =
+        |tree: &Tree<bool>, reference| Session::<Fake>::visible_effect(&before, tree, reference);
+    assert!(!effect(&after, None));
+    after.push(
+        true,
+        0,
+        "AXButton".into(),
+        "Results".into(),
+        None,
+        Some(vec!["press"]),
+    );
+    assert!(!effect(&after, Some(1)));
+    // A search submitted with Enter can change a separate results control.
+    assert!(effect(&after, None));
+    after.push(
+        true,
+        0,
+        "AXSheet".into(),
+        "Details".into(),
+        None,
+        Some(vec![]),
+    );
+    assert!(effect(&after, Some(1)));
+    after.truncated = true;
+    assert!(!effect(&after, Some(1)));
+    assert!(!Session::<Fake>::visible_effect(&after, &before, Some(1)));
+    assert!(!Session::<Fake>::visible_effect(&after, &before, None));
+    after.entries[0].0.value = "changed".into();
+    assert!(effect(&after, Some(1)));
+}
+
+#[test]
+fn renumbering_the_same_focused_control_is_not_a_tab_effect() {
+    let target = Fake::default();
+    target.keyboard_focus.set(Some(false));
+    let before = target.read().unwrap();
+    let mut after = Tree::new(before.bounds);
+    after.push(
+        true,
+        0,
+        "AXStaticText".into(),
+        "Clock".into(),
+        None,
+        Some(vec![]),
+    );
+    after.push(
+        false,
+        0,
+        "button".into(),
+        "Test".into(),
+        "false".to_string(),
+        Some(vec!["press", "set_value"]),
+    );
+    after.locate_focus(|element| !*element);
+    assert_ne!(before.focused_ref, after.focused_ref);
+    assert!(!Session::<Fake>::focus_moved(&before, &after));
+    assert!(!Session::<Fake>::visible_effect(&before, &after, None));
+}
+
+#[test]
 fn delayed_press_returns_the_updated_controls_and_allows_the_next_step_once() {
     let mut s = session(Mode::Background, true);
+    // The clock changes on the first poll, the actual button on the third.
+    s.target.clock = true;
     s.target.unfocused.set(true);
     s.observe(true).unwrap();
     s.target.delayed_reads.set(3);

@@ -12,8 +12,36 @@ const failure = (output = 'Invalid desktop arguments.') => ({ success: false, ou
 // Sensitive screens require a local handoff. Never put them in the retry loop.
 const pauses = new Set(['focus', 'input', 'stale', 'frame', 'window', 'restricted']);
 const paused = reply => reply?.ok === false && reply.fatal === false && pauses.has(reply.pause);
-const containsText = (view, text) => view.nodes.some(n => [n.label, n.value].some(s => s?.includes(text)));
+const matchingIndex = (view, text) => view.nodes.findIndex(n => [n.label, n.value].some(s => s?.includes(text)));
+const containsText = (view, text) => matchingIndex(view, text) !== -1;
 const recoveryMs = 6000;
+
+// ACP limits tool text to 128 KiB and Codex to 128K UTF-16 units. Bound the
+// complete JSON before either adapter can slice it in the middle of a control.
+const desktopResultBytes = 128 * 1024;
+function serializeObservation(view, contains) {
+  const full = JSON.stringify(view);
+  if (Buffer.byteLength(full) <= desktopResultBytes) return full;
+  const reduced = { ...view, truncated: true, nodes: [] };
+  let remaining = desktopResultBytes - Buffer.byteLength(JSON.stringify(reduced));
+  if (remaining < 0 || !Array.isArray(view.nodes)) throw new Error('Invalid desktop observation.');
+  // Keep the evidence for an edit or a successful wait, even at the end of
+  // a long tree. Preserve native references and reading order for all nodes.
+  const focused = view.focusedRef ? view.nodes.findIndex(node => node.ref === view.focusedRef) : -1;
+  const match = view.matched && contains ? matchingIndex(view, contains) : -1;
+  const keep = new Set();
+  for (const index of [focused, match, ...view.nodes.keys()]) {
+    if (index === -1 || keep.has(index)) continue;
+    const size = Buffer.byteLength(JSON.stringify(view.nodes[index])) + (keep.size ? 1 : 0);
+    if (size > remaining) continue;
+    remaining -= size;
+    keep.add(index);
+  }
+  reduced.nodes = view.nodes.filter((_, index) => keep.has(index));
+  if (!keep.has(focused)) delete reduced.focusedRef;
+  return JSON.stringify(reduced);
+}
+
 const handBack = 'The previous action was sent but its effect is uncertain. Do not repeat it. Hand back to the user. Further actions are blocked. You can still inspect the shared window.';
 function sharedMode(mode, images) {
   const controls = mode === 'observe' ? 'Only observation and waiting are allowed.'
@@ -24,17 +52,22 @@ function sharedMode(mode, images) {
 }
 function recoveryState(reply, pause, mode, uncertain, matched, resumed) {
   if (uncertain) return { status: 'unconfirmed', actionSent: true, nextStep: handBack };
+  const incomplete = reply.result?.truncated === true;
   if (reply.result?.edit === 'autocomplete') {
     return {
       edit: 'autocomplete',
-      nextStep: 'The focused field selected an inline suggestion. Check the entire value at focusedRef, including the destination domain for a URL. Use Enter only if the full suggestion is intended. Otherwise replace it with set_value.',
+      nextStep: 'The focused field selected an inline suggestion. Check the entire value at focusedRef, including the destination domain for a URL. ' +
+        (incomplete ? 'The view is incomplete. Avoid Enter. Use an enabled button by reference or replace the suggestion with set_value.'
+          : 'Use Enter only if the full suggestion is intended. Otherwise replace it with set_value.'),
     };
   }
   const unfocused = reply.result?.focused === false;
   const restricted = reply.result?.restricted || pause?.pause === 'restricted';
-  const resume = restricted
-    ? 'Leave restricted controls to the user. ' + (mode === 'observe' ? 'Inspect only.'
-      : 'Continue with enabled controls by reference.' + (mode === 'foreground' ? ' Use navigation keys when focused. Pointer input is unavailable on this view.' : ''))
+  const resume = restricted || incomplete
+    ? (restricted ? 'Leave restricted controls to the user. ' : '') +
+      (incomplete ? 'The accessibility tree is incomplete. ' : '') +
+      (mode === 'observe' ? 'Inspect only.' : 'Continue with enabled controls by reference.' +
+        (mode === 'foreground' ? ' Use navigation keys when focused. Avoid Enter and pointer input on this view.' : ''))
     : mode === 'background'
     ? 'Continue with press, set_value or scroll on the current controls without taking focus.'
     : mode === 'foreground' && unfocused
@@ -60,14 +93,14 @@ function recoveryState(reply, pause, mode, uncertain, matched, resumed) {
       nextStep: !reply.ok
         ? 'Access is still granted. Use cuppet_desktop_wait without contains for the same window to return. If it stays paused, ask the user to restore that window and wait in this task. Never use old refs.'
         : 'No input was sent. ' + (cause.pause === 'input' ? 'Wait for the user to finish, then observe again. ' :
-          'Reassess the fresh controls. ') + resume + (mode === 'foreground' && !restricted ? ' Request a fresh screenshot before any pointer action.' : ''),
+          'Reassess the fresh controls. ') + resume + (mode === 'foreground' && !restricted && !incomplete ? ' Request a fresh screenshot before any pointer action.' : ''),
     };
   }
   if (matched === false) {
     return { status: 'timed_out', matched, nextStep: 'The text did not appear in time. Sharing continues. Inspect these controls for a different label or use cuppet_desktop_wait again if the page is loading. Do not repeat earlier input. ' + resume };
   }
   const state = matched === true ? { matched } : {};
-  if (restricted) return { ...state, nextStep: resume };
+  if (restricted || incomplete) return { ...state, nextStep: resume };
   if (reply.result.status === 'paused') return state;
   if (reply.result.screenshotError) {
     return { ...state, nextStep: 'The screenshot is unavailable. Use these accessible controls or observe again for a fresh frame. ' + resume };
@@ -133,7 +166,7 @@ function catalog(mode, images) {
               text: { type: 'string', maxLength: 2048 },
               direction: { type: 'string', enum: ['up', 'down'] },
               ...(mode === 'foreground'
-                ? { key: { type: 'string', enum: desktopKeys, description: 'Send one key to the focused control. Check focusedRef when available before using enter to submit a search or activate the selected item. Setting a value may leave focus elsewhere.' } }
+                ? { key: { type: 'string', enum: desktopKeys, description: 'Send one key to the focused control. Use enter only when focusedRef identifies the intended enabled control in a complete view. Setting a value may leave focus elsewhere. Otherwise use an enabled button by reference or ask the user.' } }
                 : {}),
               ...(images && mode === 'foreground' ? { x: coordinate, y: coordinate, endX: coordinate, endY: coordinate } : {}),
             },
@@ -352,7 +385,7 @@ export class DesktopHost {
             ? { snapshotId, width, height } : undefined;
           // Put the pause and dispatch status before large accessibility trees.
           const instructions = recoveryState(reply, pause, mode, uncertain, matched, resumed);
-          const output = JSON.stringify({ ...instructions, ...state, nextStep: instructions.nextStep ?? state.nextStep });
+          const output = serializeObservation({ ...instructions, ...state, nextStep: instructions.nextStep ?? state.nextStep }, args.contains);
           return {
             success: true,
             paths: [],

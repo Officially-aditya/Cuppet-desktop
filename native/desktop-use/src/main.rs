@@ -155,6 +155,19 @@ struct Node {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     restricted: bool,
 }
+impl Node {
+    // Inserting a sibling renumbers references without changing this control.
+    fn visible_state(&self) -> impl PartialEq + '_ {
+        (
+            &self.role,
+            &self.label,
+            &self.value,
+            self.enabled,
+            &self.actions,
+            self.restricted,
+        )
+    }
+}
 fn clean(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
@@ -173,6 +186,9 @@ struct Tree<E> {
     // Local readbacks by ref. A change outside the visible preview can make
     // input stale, but cannot by itself prove that a button or key worked.
     editable_values: BTreeMap<usize, String>,
+    // Keep originals only when sanitizing or shortening the public preview
+    // loses information. Never serialize them or use them to confirm input.
+    original_texts: BTreeMap<usize, (String, Option<String>)>,
     focused_ref: Option<usize>,
     // Location and length in UTF-16 units on the focused editable control.
     selection: Option<(usize, usize)>,
@@ -182,6 +198,16 @@ struct Tree<E> {
     // Walkers visit parents before children. A private mail preview can
     // expose the same value again through several descendant nodes.
     redacted_depth: Option<u8>,
+    // One run per open parent, so a sibling's children don't break a
+    // caption followed by digit groups (or the reverse).
+    code_siblings: Vec<CodeRun>,
+}
+#[derive(Clone, Copy, Default)]
+enum CodeRun {
+    #[default]
+    Other,
+    Caption,
+    Digits(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum EditMatch {
@@ -194,13 +220,45 @@ impl<E> Tree<E> {
         Self {
             entries: vec![],
             editable_values: BTreeMap::new(),
+            original_texts: BTreeMap::new(),
             focused_ref: None,
             selection: None,
             protected: false,
             bounds,
             truncated: false,
             redacted_depth: None,
+            code_siblings: Vec::new(),
         }
+    }
+    fn split_code(&mut self, depth: u8, caption: bool, label: &str, value: &str) -> bool {
+        self.code_siblings
+            .resize(depth as usize + 1, CodeRun::Other);
+        let run = &mut self.code_siblings[depth as usize];
+        if caption {
+            if let CodeRun::Digits(start) = *run {
+                // Digits came first. Remove their descendants and any
+                // local readbacks collected before seeing the caption.
+                for (node, _) in &mut self.entries[start..] {
+                    node.restricted = true;
+                    node.label.clear();
+                    node.value.clear();
+                    node.enabled = false;
+                    node.actions.clear();
+                    self.editable_values.remove(&node.index);
+                    self.original_texts.remove(&node.index);
+                }
+            }
+            *run = CodeRun::Caption;
+        } else if safety::numeric_fragment(label, value) {
+            match run {
+                CodeRun::Caption => return true,
+                CodeRun::Other => *run = CodeRun::Digits(self.entries.len()),
+                CodeRun::Digits(_) => {}
+            }
+        } else {
+            *run = CodeRun::Other;
+        }
+        false
     }
     fn push(
         &mut self,
@@ -219,8 +277,9 @@ impl<E> Tree<E> {
         self.redacted_depth = self.redacted_depth.filter(|parent| *parent < depth);
         let readback = value.into();
         let value = readback.as_deref().unwrap_or_default();
-        let restricted =
-            self.redacted_depth.is_some() || safety::private_preview(&role, &label, value);
+        let preview = safety::preview(&role, &label, value);
+        let follows_caption = self.split_code(depth, preview.code_caption, &label, value);
+        let restricted = self.redacted_depth.is_some() || preview.restricted || follows_caption;
         // A tab title can itself contain a code. Hide the title without
         // treating the entire document as part of the same preview.
         if restricted
@@ -251,9 +310,15 @@ impl<E> Tree<E> {
             actions: actions.unwrap_or_default(),
             restricted,
         };
-        if editable && !restricted {
-            if let Some(text) = readback {
-                self.editable_values.insert(node.index, text);
+        if !restricted {
+            let mut original = readback;
+            if editable {
+                if let Some(text) = original.take() {
+                    self.editable_values.insert(node.index, text);
+                }
+            }
+            if label != node.label || original.as_deref().is_some_and(|s| s != node.value) {
+                self.original_texts.insert(node.index, (label, original));
             }
         }
         self.entries.push((node, element));
@@ -262,14 +327,53 @@ impl<E> Tree<E> {
         self.focused_ref = self
             .entries
             .iter()
-            .find(|(node, element)| !node.restricted && matches(element))
+            .find(|(_, element)| matches(element))
+            .filter(|(node, _)| !node.restricted)
             .map(|(node, _)| node.index);
+    }
+    fn can_enter(&self) -> bool {
+        !self.truncated
+            && self.focused_ref.is_some_and(|r| {
+                let node = &self.entries[r - 1].0;
+                node.enabled && !node.restricted
+            })
     }
     fn restricted(&self) -> bool {
         self.entries.iter().any(|(n, _)| n.restricted)
     }
     fn nodes(&self) -> Vec<&Node> {
         self.entries.iter().map(|(n, _)| n).collect()
+    }
+    fn documents_and_dialogs(&self) -> impl Iterator<Item = &Node> {
+        self.entries.iter().map(|(n, _)| n).filter(|n| {
+            matches!(
+                n.role.as_str(),
+                "AXWebArea" | "document" | "document web" | "AXDialog" | "AXSheet" | "dialog"
+            )
+        })
+    }
+    fn controls(&self) -> impl Iterator<Item = &Node> {
+        self.entries
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| !n.actions.is_empty() || matches!(n.role.as_str(), "AXSlider" | "slider"))
+    }
+    // A press can affect its containing toggle, and scrolling can change just
+    // the contents of a list. Walkers emit each subtree in preorder.
+    fn target_scope(&self, i: usize) -> impl Iterator<Item = &Node> {
+        let target = &self.entries[i].0;
+        let parent = self.entries[..i]
+            .iter()
+            .rev()
+            .map(|(n, _)| n)
+            .find(|n| n.depth < target.depth)
+            .filter(|n| n.actions.contains(&"press"));
+        parent.into_iter().chain([target]).chain(
+            self.entries[i + 1..]
+                .iter()
+                .map(|(n, _)| n)
+                .take_while(move |n| n.depth > target.depth),
+        )
     }
     fn edit_match(&self, node: &Node, text: &str) -> Option<EditMatch> {
         let value = self.editable_values.get(&node.index)?.as_str();
@@ -408,6 +512,38 @@ impl<W: Window> Session<W> {
         }
         Ok(tree)
     }
+    fn check_key_focus(before: &Tree<W::Element>, now: &Tree<W::Element>, key: Key) -> Result<()> {
+        // A missing ref can be a hidden private row or a target beyond the
+        // traversal limit. Allow navigation, never blind activation.
+        if matches!(key, Key::Enter) && (!before.can_enter() || !now.can_enter()) {
+            return Err(RESTRICTED);
+        }
+        if before.focused_ref != now.focused_ref || before.selection != now.selection {
+            return Err(STALE);
+        }
+        if let Some(r) = now.focused_ref {
+            if !W::same(&before.entries[r - 1].1, &now.entries[r - 1].1) {
+                return Err(STALE);
+            }
+        }
+        Ok(())
+    }
+    // A capture can take seconds. Recheck the retained window and its
+    // privacy state after acquisition, before publishing or trusting pixels.
+    fn checked_capture(&self, before: &Tree<W::Element>, key: Option<Key>) -> Result<String> {
+        let frame = self.target.capture(before.bounds)?;
+        self.check()?;
+        let after = self.read_tree()?;
+        if after.truncated || after.restricted() || before.bounds != after.bounds {
+            // Discard the frame AND the previous text. A fresh read can
+            // provide redacted controls without the now-unsafe image.
+            return Err(WINDOW_PENDING);
+        }
+        if let Some(key) = key {
+            Self::check_key_focus(before, &after, key)?;
+        }
+        Ok(frame)
+    }
     fn snapshot(&mut self, tree: Tree<W::Element>, image: bool) -> Result<Value> {
         let mut result =
             json!({"snapshotId":self.count+1,"nodes":tree.nodes(),"truncated":tree.truncated});
@@ -419,6 +555,10 @@ impl<W: Window> Session<W> {
             result["screenshotError"] = json!(
                 "Screenshot withheld to protect private text. Use unrelated enabled controls"
             );
+        } else if image && tree.truncated {
+            result["screenshotError"] = json!(
+                "Screenshot withheld because the accessibility tree is incomplete. Use visible controls by reference"
+            );
         } else if image {
             if tree.bounds.w == 0
                 || tree.bounds.h == 0
@@ -428,7 +568,7 @@ impl<W: Window> Session<W> {
             {
                 return Err("Unsupported window size");
             }
-            match self.target.capture(tree.bounds) {
+            match self.checked_capture(&tree, None) {
                 Ok(frame) => {
                     result["image"] = json!(frame);
                     result["width"] = json!(tree.bounds.w);
@@ -451,6 +591,67 @@ impl<W: Window> Session<W> {
         self.previous = Some((tree, result["image"].as_str().map(str::to_owned)));
         Ok(result)
     }
+    fn visible_effect(
+        before: &Tree<W::Element>,
+        after: &Tree<W::Element>,
+        reference: Option<usize>,
+    ) -> bool {
+        // A partial walk can omit an unchanged dialog or the end of a
+        // subtree. In that case only trust a retained control's own state.
+        let complete = !before.truncated && !after.truncated;
+        // A new page or dialog can leave the original button in place.
+        if complete
+            && before
+                .documents_and_dialogs()
+                .map(Node::visible_state)
+                .ne(after.documents_and_dialogs().map(Node::visible_state))
+        {
+            return true;
+        }
+        let Some(reference) = reference else {
+            // Keys and pointer input lack a control ref. Changes to passive
+            // text (for example, a clock) are insufficient evidence.
+            return complete
+                && before
+                    .controls()
+                    .map(Node::visible_state)
+                    .ne(after.controls().map(Node::visible_state));
+        };
+        let i = reference - 1; // validated before dispatch
+        let (target, element) = &before.entries[i];
+        let retained = after
+            .entries
+            .get(i)
+            .filter(|(_, e)| W::same(e, element))
+            .or_else(|| after.entries.iter().find(|(_, e)| W::same(e, element)));
+        match retained {
+            Some((node, _)) if !complete => node.visible_state() != target.visible_state(),
+            Some((node, _)) => before
+                .target_scope(i)
+                .map(Node::visible_state)
+                .ne(after.target_scope(node.index - 1).map(Node::visible_state)),
+            // Removing a row can remove the pressed button. A rebuilt copy
+            // with identical state or a partial read cannot establish that.
+            None => {
+                complete
+                    && !after.entries.is_empty()
+                    && !after
+                        .entries
+                        .iter()
+                        .any(|(n, _)| n.visible_state() == target.visible_state())
+            }
+        }
+    }
+
+    fn focus_moved(before: &Tree<W::Element>, after: &Tree<W::Element>) -> bool {
+        // A passive row can renumber the same focused element.
+        after.focused_ref.is_some_and(|new| {
+            before
+                .focused_ref
+                .is_none_or(|old| !W::same(&before.entries[old - 1].1, &after.entries[new - 1].1))
+        })
+    }
+
     // AXPress can return before a browser has even started navigating. Poll
     // only the approved tree, checking for input before and after each read.
     // Publish one snapshot and capture at most one post-action frame.
@@ -458,9 +659,10 @@ impl<W: Window> Session<W> {
         &mut self,
         before: &Tree<W::Element>,
         action: &Action,
-        element: Option<&W::Element>,
+        reference: Option<usize>,
         frame: Option<&str>,
     ) -> Result<(Value, bool)> {
+        let element = reference.map(|r| &before.entries[r - 1].1);
         let focusing = matches!(action, Action::Focus {});
         let start = Instant::now();
         let deadline = start + EFFECT_TIMEOUT;
@@ -472,6 +674,16 @@ impl<W: Window> Session<W> {
             start + READ_SETTLE_TIMEOUT
         } else {
             deadline
+        };
+        // Enter on a known button is an activation. Require the same
+        // evidence as a press. Submitting a field can update another control.
+        let effect_reference = if matches!(action, Action::Key { key: Key::Enter }) {
+            before.focused_ref.filter(|r| {
+                let actions = &before.entries[r - 1].0.actions;
+                actions.contains(&"press") && !actions.contains(&"set_value")
+            })
+        } else {
+            reference
         };
         let mut delay = Duration::from_millis(130);
         loop {
@@ -517,18 +729,22 @@ impl<W: Window> Session<W> {
                     true
                 }
                 // Tab can move keyboard focus without changing any text.
-                Action::Key { key: Key::Tab }
-                    if tree.focused_ref.is_some() && before.focused_ref != tree.focused_ref =>
-                {
-                    true
-                }
-                _ => before.bounds != tree.bounds || before.nodes() != tree.nodes(),
+                Action::Key { key: Key::Tab } if Self::focus_moved(before, &tree) => true,
+                _ => Self::visible_effect(before, &tree, effect_reference),
             };
             let remaining = effect_deadline.saturating_duration_since(Instant::now());
             if !interrupted && !ready && !remaining.is_zero() {
                 delay = (delay * 2).min(Duration::from_millis(500)).min(remaining);
                 continue;
             }
+            // A changing clock can also repaint the screenshot. Never let
+            // those pixels defeat the control checks above. Purely visual
+            // actions can still be verified on an otherwise unchanged view.
+            let pixels_only = frame.is_some()
+                && !matches!(action, Action::Press {} | Action::Key { key: Key::Enter })
+                && !field_key
+                && before.bounds == tree.bounds
+                && before.nodes() == tree.nodes();
             let mut view = self.snapshot(tree, frame.is_some())?;
             let interrupted =
                 interrupted || self.target.check_control(self.mode, focusing).is_err();
@@ -545,12 +761,11 @@ impl<W: Window> Session<W> {
                     _ => false,
                 },
                 Action::Focus {} => !interrupted && view["focused"] == true,
-                // The caret blink that we ignore before dispatch must not
-                // confirm a submission after dispatch either.
-                Action::Key { .. } if field_key => !interrupted && ready,
                 _ => {
                     !interrupted
-                        && (ready || view["image"].as_str().is_some_and(|new| Some(new) != frame))
+                        && (ready
+                            || pixels_only
+                                && view["image"].as_str().is_some_and(|new| Some(new) != frame))
                 }
             };
             return Ok((view, verified));
@@ -586,20 +801,16 @@ impl<W: Window> Session<W> {
         }
         // Focus targets the retained window itself. A background app can
         // animate or rebuild its controls while the user switches windows.
-        if matches!(action, Action::Key { .. }) {
-            // A form can move focus without changing the visible labels.
-            if before.focused_ref != now.focused_ref || before.selection != now.selection {
-                return Err(STALE);
-            }
-            if let Some(r) = now.focused_ref {
-                if !W::same(&before.entries[r - 1].1, &now.entries[r - 1].1) {
-                    return Err(STALE);
-                }
-            }
-        }
+        let key = if let Action::Key { key } = action {
+            Self::check_key_focus(&before, &now, key)?;
+            Some(key)
+        } else {
+            None
+        };
         if !focusing
             && (before.bounds != now.bounds
                 || before.nodes() != now.nodes()
+                || before.original_texts != now.original_texts
                 || before.editable_values != now.editable_values)
         {
             return Err(STALE);
@@ -643,7 +854,10 @@ impl<W: Window> Session<W> {
             // Its identity, value and selection were all rechecked above.
             let field_key = matches!(action, Action::Key { .. }) && now.selected_field().is_some();
             if let Some(previous) = frame.as_ref().filter(|_| !focusing && !field_key) {
-                if self.target.capture(b)? != *previous {
+                if now.truncated || now.restricted() {
+                    return Err(RESTRICTED);
+                }
+                if self.checked_capture(&now, key)? != *previous {
                     return Err(STALE);
                 }
             }
@@ -667,7 +881,7 @@ impl<W: Window> Session<W> {
             self.uncertain = false;
         }
         let (mut after, verified) =
-            match self.observe_effect(&now, &action, element, frame.as_deref()) {
+            match self.observe_effect(&now, &action, reference, frame.as_deref()) {
                 Ok(result) => result,
                 // Navigating to a login page is an observable change. Discard
                 // the private tree and require a local handoff. An interrupted

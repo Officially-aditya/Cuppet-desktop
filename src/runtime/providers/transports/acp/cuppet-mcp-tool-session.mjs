@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDesktopTool } from '../../../desktop-use.mjs';
 import { executeOpenCodeNativeTool, OPENCODE_NATIVE_TOOLS } from '../../../opencode-native-mask.mjs';
 import { createCuppetMcpBridgeEndpoint } from './cuppet-mcp-endpoint.mjs';
 
@@ -12,6 +13,15 @@ const MAX_RESULT_BYTES = 128 * 1024;
 const MASKED_TOOLS = new Set(['tst_read', 'tst_explore', 'tst_edit_batch', 'tst_validate', 'cuppet_execute', 'workspace_read', 'workspace_edit', 'workspace_write', 'bash']);
 const SERVER_RELATIVE_PATH = join('src', 'runtime', 'providers', 'transports', 'acp', 'cuppet-mcp-stdio.mjs');
 const SOURCE_SERVER_SCRIPT = fileURLToPath(new URL('./cuppet-mcp-stdio.mjs', import.meta.url));
+
+// A local Build turn may offer desktop tools without enabling orchestration.
+// For desktop-only providers an ordinary turn still gets no MCP server.
+export function acpBridgeTools(descriptor, tools) {
+  if (!Array.isArray(tools)) return [];
+  if (descriptor.mcpToolBridge === true) return tools;
+  if (descriptor.desktopToolBridge === true) return tools.filter(tool => isDesktopTool(tool?.function?.name));
+  return [];
+}
 
 export class CuppetMcpToolSession {
   #sessionId;

@@ -1,6 +1,6 @@
 import { localCliDescriptor } from '../../local-cli-descriptors.mjs';
 import { AcpSessionRuntime } from '../transports/acp/acp-session.mjs';
-import { CuppetMcpToolSession } from '../transports/acp/cuppet-mcp-tool-session.mjs';
+import { acpBridgeTools, CuppetMcpToolSession } from '../transports/acp/cuppet-mcp-tool-session.mjs';
 import { AcpTextStreamAssembler } from '../transports/acp/acp-text-stream.mjs';
 
 export class AcpProviderAdapter {
@@ -34,12 +34,7 @@ export class AcpProviderAdapter {
       configuration: this.#configuration,
       projectRoot: options.projectRoot ?? null,
     });
-    const toolSession = this.#descriptor.mcpToolBridge === true
-      ? await maybeToolSession({ backendId: this.#descriptor.id, sessionId: `stateless-${Date.now()}`, options: { ...options, executeTool: typeof options.executeTool === 'function' ? async (call) => {
-        const finish = runtime.beginExternalToolRequest();
-        try { return await options.executeTool(call); } finally { finish(); }
-      } : undefined } })
-      : null;
+    let toolSession;
     const textStream = new AcpTextStreamAssembler(this.#descriptor.textStream);
     const activityTextStream = new AcpTextStreamAssembler(this.#descriptor.textStream);
     let reasoningStream = usesTokenizedWhitespace(this.#descriptor.textStream)
@@ -56,6 +51,18 @@ export class AcpProviderAdapter {
       if (reasoning) await forwardActivity({ type: 'activity.reasoning.delta', text: reasoning });
     };
     try {
+      const tools = acpBridgeTools(this.#descriptor, options.tools);
+      if (tools.length && typeof options.executeTool === 'function') {
+        toolSession = new CuppetMcpToolSession({ backendId: this.#descriptor.id, sessionId: `stateless-${Date.now()}` });
+        await toolSession.start();
+        toolSession.setTurn({
+          tools, signal: options.signal,
+          executeTool: async call => {
+            const finish = runtime.beginExternalToolRequest();
+            try { return await options.executeTool(call); } finally { finish(); }
+          },
+        });
+      }
       await runtime.start({ mcpServers: toolSession ? [toolSession.descriptor()] : [] });
       const result = await runtime.runTurn({ messages }, {
         signal: options.signal,
@@ -92,12 +99,5 @@ export class AcpProviderAdapter {
   }
 }
 
-async function maybeToolSession({ backendId, sessionId, options }) {
-  if (!Array.isArray(options?.tools) || !options.tools.length || typeof options?.executeTool !== 'function') return null;
-  const session = new CuppetMcpToolSession({ backendId, sessionId });
-  await session.start();
-  session.setTurn({ tools: options.tools, executeTool: options.executeTool, signal: options.signal });
-  return session;
-}
 function usesTokenizedWhitespace(value) { return String(value?.framing ?? '').trim().toLowerCase() === 'tokenized-whitespace'; }
 function text(value) { return typeof value === 'string' ? value.trim().toLowerCase() : ''; }

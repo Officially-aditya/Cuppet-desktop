@@ -107,49 +107,90 @@ fn credential_label(label: &str) -> bool {
 
 // Hide literal credentials in mail previews without hiding password help,
 // payment receipts or search results simply for mentioning those topics.
-pub(super) fn private_preview(role: &str, label: &str, value: &str) -> bool {
+pub(super) struct Preview {
+    pub restricted: bool,
+    pub code_caption: bool,
+}
+
+pub(super) fn preview(role: &str, label: &str, value: &str) -> Preview {
     // A labelled group may expose the code only in a descendant. Other
     // providers split the caption and the code across label and value.
     let split =
         (!value.is_empty() && value != label) || matches!(role, "AXGroup" | "group" | "grouping");
-    (split && credential_label(label)) || inline_secret(label) || inline_secret(value)
+    let mut preview = Preview {
+        restricted: (split && credential_label(label))
+            || inline_secret(label)
+            || inline_secret(value),
+        code_caption: false,
+    };
+    // Some platforms report the caption as the label and the digits as
+    // the value. Check both together before shortening either for display.
+    let mut text = normalized(label);
+    if !value.is_empty() && value != label {
+        text.push(' ');
+        text.push_str(&normalized(value));
+    }
+    for name in CODE_NAMES {
+        for (start, _) in text.match_indices(name) {
+            let left = &text[..start];
+            let right = &text[start + name.len()..];
+            if (!left.is_empty() && !left.ends_with(' '))
+                || (!right.is_empty() && !right.starts_with(' '))
+            {
+                continue;
+            }
+            preview.code_caption = true;
+            if nearby_digits(left.split_whitespace().rev())
+                || nearby_digits(right.split_whitespace())
+            {
+                preview.restricted = true;
+                return preview;
+            }
+        }
+    }
+    preview
 }
 
 fn inline_secret(text: &str) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    if text.contains("-----BEGIN PRIVATE KEY-----")
+    text.contains("-----BEGIN PRIVATE KEY-----")
         || text
             .split_once([':', '='])
             .is_some_and(|(field, value)| !value.trim().is_empty() && credential_label(field))
-    {
-        return true;
-    }
-    let s = normalized(text);
-    [
-        "otp",
-        "passcode",
-        "one time code",
-        "one time password",
-        "verification code",
-        "security code",
-        "cvv",
-        "cvc",
-    ]
-    .iter()
-    .any(|name| {
-        s.match_indices(name).any(|(i, _)| {
-            if i > 0 && !s[..i].ends_with(' ') {
-                return false;
+}
+
+const CODE_NAMES: &[&str] = &[
+    "otp",
+    "passcode",
+    "one time code",
+    "one time password",
+    "verification code",
+    "security code",
+    "cvv",
+    "cvc",
+];
+
+// Allow a short intervening service name and either word order. A run
+// can be split by spaces or punctuation and use non-ASCII digits.
+fn nearby_digits<'a>(words: impl Iterator<Item = &'a str>) -> bool {
+    let mut digits = 0;
+    for word in words.take(10) {
+        if word.chars().all(char::is_numeric) {
+            digits += word.chars().count();
+            if digits >= 3 {
+                return true;
             }
-            let Some(rest) = s[i + name.len()..].strip_prefix(' ') else {
-                return false;
-            };
-            let value = rest.strip_prefix("is ").unwrap_or(rest);
-            value.split_whitespace().next().is_some_and(|word| {
-                (3..=10).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_digit())
-            })
-        })
-    })
+        } else {
+            digits = 0;
+        }
+    }
+    false
+}
+
+// A sibling may contain an entire code, a chunk, or just one digit.
+pub(super) fn numeric_fragment(label: &str, value: &str) -> bool {
+    let numeric = |s: &str| s.chars().any(char::is_numeric) && !s.chars().any(char::is_alphabetic);
+    // Named checkboxes and switches often expose their state as 0 or 1.
+    numeric(label)
+        || (numeric(value)
+            && (label.is_empty() || value.chars().filter(|c| c.is_numeric()).count() >= 3))
 }

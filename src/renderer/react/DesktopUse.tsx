@@ -37,16 +37,16 @@ export function DesktopSettings() {
                   {state.accessibility ? (
                     'Accessibility granted'
                   ) : (
-                    <button onClick={() => void refresh(false)}>Enable Accessibility</button>
+                    <button type="button" onClick={() => void refresh(false)}>Enable Accessibility</button>
                   )}
                   {state.screen ? (
                     'Screen capture available'
                   ) : (
-                    <button onClick={() => void refresh(true)}>Enable Screen Recording</button>
+                    <button type="button" onClick={() => void refresh(true)}>Enable Screen Recording</button>
                   )}
                 </>
               )}
-          <button onClick={() => void refresh()}>Refresh</button>
+          <button type="button" onClick={() => void refresh()}>Refresh</button>
         </div>
         {error && <p role="alert">{error}</p>}
       </div>

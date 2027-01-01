@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 const acp = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const write = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const kiroV3 = process.argv[2] === 'kiro-v3';
+const desktop = process.argv[2] === 'desktop';
 const configOptions = kiroV3 ? [{
   id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'auto',
   options: [{ value: 'auto', name: 'Auto' }],
@@ -53,7 +54,7 @@ async function handle(message) {
     mcp.notify('notifications/initialized', {});
     const listed = await mcp.request('tools/list', {});
     listedToolNames = (listed?.tools ?? []).map((tool) => tool.name);
-    for (const name of ['cuppet_plan', 'tst_explore', 'tst_read', 'tst_edit_batch', 'tst_validate']) {
+    for (const name of desktop ? ['cuppet_desktop_wait'] : ['cuppet_plan', 'tst_explore', 'tst_read', 'tst_edit_batch', 'tst_validate']) {
       if (!listed?.tools?.some((tool) => tool.name === name)) throw new Error(`${name} was not advertised through Cuppet MCP`);
     }
     for (const name of ['workspace_edit', 'workspace_write']) {
@@ -71,9 +72,21 @@ async function handle(message) {
     }
     if (bridgeToken && promptText.includes(bridgeToken)) throw new Error('The MCP bridge token must stay out of the prompt');
     if (kiroV3) await checkKiroPermissions();
-    const called = await mcp.request('tools/call', { name: 'cuppet_plan', arguments: { action: 'overview' } });
-    if (called?.isError) throw new Error(called?.content?.[0]?.text || 'cuppet_plan failed');
+    if (desktop && listedToolNames.includes('cuppet_desktop_request_access')) {
+      const denied = await mcp.request('tools/call', { name: 'cuppet_desktop_observe', arguments: {} });
+      if (!denied.isError) throw new Error('Cuppet allowed observation without approval');
+      const grant = await mcp.request('tools/call', { name: 'cuppet_desktop_request_access', arguments: { app: 'Fixture' } });
+      if (grant.isError) throw new Error('Desktop access request failed');
+    }
+    const called = await mcp.request('tools/call', desktop
+      ? { name: 'cuppet_desktop_wait', arguments: { contains: 'Target ready' } }
+      : { name: 'cuppet_plan', arguments: { action: 'overview' } });
+    if (called?.isError) throw new Error(called?.content?.[0]?.text || 'Cuppet tool failed');
     let toolResult = called?.content?.map((item) => item?.text || '').join('') || '';
+    if (desktop) {
+      const { nodes, truncated, snapshotId, matched } = JSON.parse(toolResult);
+      toolResult = JSON.stringify({ listedToolNames, truncated, snapshotId, matched, count: nodes.length, last: nodes.at(-1), bytes: Buffer.byteLength(toolResult) });
+    }
     if (process.env.FAKE_ACP_STEERING === '1') {
       const continued = await mcp.request('tools/call', { name: 'cuppet_plan', arguments: { action: 'overview' } });
       toolResult = JSON.stringify({ first: called, second: continued });

@@ -6,7 +6,7 @@ import { localCliDescriptor } from '../local-cli-descriptors.mjs';
 import { recordProviderUsage } from '../usage-ledger.mjs';
 import { ConversationBridge } from './conversation-bridge.mjs';
 import { SupervisedAcpSessionRuntime } from './transports/acp/supervised-acp-runtime.mjs';
-import { CuppetMcpToolSession } from './transports/acp/cuppet-mcp-tool-session.mjs';
+import { acpBridgeTools, CuppetMcpToolSession } from './transports/acp/cuppet-mcp-tool-session.mjs';
 import { AcpTextStreamAssembler } from './transports/acp/acp-text-stream.mjs';
 
 const DEFAULT_IDLE_MS = 30 * 60_000;
@@ -296,8 +296,8 @@ export class ProviderRuntimeManager {
         reasoningStream = new AcpTextStreamAssembler(descriptor.textStream);
         if (reasoning) await forwardActivity({ type: 'activity.reasoning.delta', text: reasoning });
       };
-      const allowExternalMcp = descriptor?.mcpToolBridge === true;
-      if (allowExternalMcp && Array.isArray(options.tools) && options.tools.length && typeof options.executeTool === 'function') {
+      const tools = acpBridgeTools(descriptor, options.tools);
+      if (tools.length && typeof options.executeTool === 'function') {
         if (!entry.activeToolSession) {
           toolSession = this.#toolSessionFactory({ sessionId, backendId, projectRoot });
           await toolSession.start();
@@ -310,7 +310,7 @@ export class ProviderRuntimeManager {
           try { return await handler(request); } finally { finish(); }
         };
         toolSession.setTurn({
-          tools: options.tools, nativeMasking, signal: options.signal,
+          tools, nativeMasking, signal: options.signal,
           executeTool: externalRequest(options.executeTool),
           requestAgentPermission: options.requestAgentPermission && externalRequest(options.requestAgentPermission),
         });

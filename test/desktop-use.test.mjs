@@ -571,6 +571,33 @@ test('restricted snapshots steer the provider to unrelated enabled references, i
   assert.equal(f.requests.filter(req => req.op === 'act').length, 1);
 });
 
+test('incomplete native scans steer away from Enter and screenshot retries even after an edit or refused action', async t => {
+  let snapshotId = 0;
+  const f = scriptedDesktop(t, req => req.input?.key === 'enter'
+    ? { ok: false, fatal: false, pause: 'restricted', error: 'Restricted control' }
+    : restoredView(++snapshotId, {
+      truncated: true, focused: true, focusedRef: 1, screenshotError: 'Incomplete scan',
+      ...(req.input?.action === 'set_value' && { edit: 'autocomplete' }),
+    }));
+  const session = await f.send();
+  for (const input of [
+    call('observe', { screenshot: true }),
+    call('act', { snapshotId: 1, action: 'set_value', ref: 1, text: 'test' }),
+    call('act', { snapshotId: 2, action: 'key', key: 'enter' }),
+  ]) {
+    const result = await session.execute(input);
+    assert.ok(result.success, result.output);
+    const state = JSON.parse(result.output);
+    assert.equal(state.truncated, true);
+    assert.match(state.nextStep, /incomplete.*Avoid Enter/i);
+    assert.match(state.nextStep, /by reference/);
+    assert.doesNotMatch(state.nextStep, /fresh screenshot|fresh frame/i);
+    if (state.snapshotId === 2) assert.equal(state.edit, 'autocomplete');
+    if (state.snapshotId === 3) assert.equal(state.actionSent, false);
+  }
+  assert.equal(snapshotId, 3);
+});
+
 test('an ordinary observation waits out a disappearing window without losing the requested image', async t => {
   const replies = [windowGap, windowGap, restoredView(2, { image: 'QUJD' })];
   const f = scriptedDesktop(t, () => replies.shift());

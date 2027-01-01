@@ -495,19 +495,24 @@ let updateThought: (text: string, complete: boolean) => void;
   let notify: (state: unknown) => void;
   const idle = { enabled: true, ready: true, images: false, sharing: '', activity: null };
   const live = { ...idle, sharing: 'Finder · private title', activity: { sessionId: 'owner', appName: 'Finder', observeOnly: false } };
+  const disabled = { ...idle, enabled: false, accessibility: false, screen: false };
+  const sends: string[] = [];
+  const requests: boolean[] = [];
   Object.assign(window.cuppet, {
     onEvent: () => noop,
     desktop: {
       state: () => initial.promise,
+      status: async () => disabled,
+      permission: async (screen: boolean) => { requests.push(screen); return disabled; },
       onState: (listener: typeof notify) => { notify = listener; return noop; },
       stop: async () => notify(idle),
     },
   });
-  const showChat = (id: string) => flushSync(() => root.render(
+  const showChat = (id: string, running = true) => flushSync(() => root.render(
     <div className="app-shell react-app" style={{ width: 320 }}>
       <ChatPane session={{ id, messages: [{ id, sessionId: id, role: 'assistant', status: 'streaming', content: '' }] } as any}
-        project={null} draft={null} mode="build" activeMode="build" running commands={[]} activity={[]}
-        onModeChange={noop} onStop={noop} onSend={async () => ({ clear: false })} />
+        project={null} draft={null} mode="build" activeMode="build" running={running} commands={[]} activity={[]}
+        onModeChange={noop} onStop={noop} onSend={async text => { sends.push(text); return { clear: true }; }} />
     </div>
   ));
   const status = () => document.querySelector<HTMLElement>('.computer-use-status');
@@ -524,10 +529,33 @@ let updateThought: (text: string, complete: boolean) => void;
   initial.resolve(live);
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   if (status() || document.querySelector('.desktop-stop')) throw new Error('Late state revived stopped desktop use');
+  // The disabled integration's permission controls sit inside the chat form.
+  // Exercise native button defaults in Chromium, including the real send callback.
+  showChat('draft', false);
+  flushSync(() => notify(disabled));
+  const draft = document.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+  const text = 'Unsent Safari draft';
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, text);
+  flushSync(() => draft.dispatchEvent(new Event('input', { bubbles: true })));
+  flushSync(() => document.querySelector<HTMLButtonElement>('.desktop-suggestion')!.click());
+  const picker = document.querySelector<HTMLDialogElement>('dialog.desktop-picker')!;
+  const until = performance.now() + 3000;
+  while (picker.querySelectorAll('.desktop-permissions button').length < 3) {
+    if (performance.now() > until) throw new Error('Missing desktop permission controls');
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  }
+  for (const button of picker.querySelectorAll<HTMLButtonElement>('.desktop-permissions button')) {
+    flushSync(() => button.click());
+    if (sends.length || draft.value !== text || !picker.open) throw new Error(button.textContent + ' submitted or cleared the draft');
+  }
+  if (requests.join() !== 'false,true') throw new Error('Desktop permissions were not requested');
+  picker.close();
+  flushSync(() => document.querySelector<HTMLButtonElement>('.composer [aria-label="Send"]')!.click());
+  if (sends.length !== 1 || sends[0] !== text) throw new Error('Explicit Send did not deliver the preserved draft once');
   flushSync(() => root.render(null));
   (window as any).cuppet = previous;
   if (issues.length) throw new Error('Chat overflow: ' + issues.join(', '));
-  return { boundedChatWidths: widths, computerUse: true };
+  return { boundedChatWidths: widths, computerUse: true, desktopDraftPreserved: true };
 };
 
 (window as any).exerciseScreenshots = async () => {

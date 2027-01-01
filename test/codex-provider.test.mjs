@@ -473,6 +473,55 @@ test('desktop dynamic tools only execute on the approved Codex thread and turn',
   assert.equal(client.responses.find(r => r.id === 604).result.contentItems[0].type, 'inputImage');
 });
 
+test('Codex receives a complete desktop observation with focus, handback and image on oversized emoji trees', { timeout: 5000 }, async t => {
+  const { DesktopHost } = await import('../src/runtime/desktop-use.mjs');
+  const client = new FakeCodexClient({ toolCall: false });
+  const provider = new CodexSubscriptionProvider({
+    providerID: 'codex', codexLaunch: { command: 'fake' }, clientFactory: () => client,
+  });
+  const nodes = Array.from({ length: 256 }, (_, index) => ({
+    ref: index + 1, label: '📬'.repeat(160), value: '🌳'.repeat(160), role: 'AXTextField',
+  }));
+  assert.ok(JSON.stringify(nodes).length > 128 * 1024);
+  const host = new DesktopHost(event => {
+    if (event.type === 'desktop.request') host.respond({ ...event, reply: { ok: true, result: {
+      nodes, snapshotId: 43, truncated: false, focused: true, focusedRef: 256,
+      status: 'unconfirmed', width: 10, height: 20, image: 'QUJD',
+    } } });
+  });
+  const desktop = host.begin({
+    sessionId: 'chat', providerID: 'codex', token: 'fixture', mode: 'foreground',
+    screenshots: true, signal: new AbortController().signal, allowed: () => true,
+  });
+  t.after(() => desktop.close());
+  const finish = client.finish.bind(client);
+  client.finish = () => setImmediate(() => client.emit('request', {
+    id: 100, method: 'item/tool/call',
+    params: { threadId: 'thread-1', turnId: 'turn-1', tool: 'cuppet_desktop_observe', arguments: { screenshot: true } },
+  }));
+  client.respond = (id, result) => {
+    client.responses.push({ id, result });
+    finish();
+  };
+  await provider.stream([{ role: 'user', content: 'Observe.' }], {
+    tools: desktop.definitions(), executeTool: call => desktop.execute(call),
+  });
+  const { success, contentItems } = client.responses[0].result;
+  assert.equal(success, true);
+  const view = JSON.parse(contentItems[0].text);
+  assert.ok(Buffer.byteLength(contentItems[0].text) <= 128 * 1024);
+  assert.equal(view.truncated, true);
+  assert.equal(view.snapshotId, 43);
+  assert.equal(view.focusedRef, 256);
+  assert.deepEqual(view.nodes.at(-1), nodes.at(-1));
+  assert.ok(view.nodes.length < nodes.length);
+  assert.equal(view.status, 'unconfirmed');
+  assert.equal(view.actionSent, true);
+  assert.match(view.nextStep, /Hand back/);
+  assert.deepEqual([view.width, view.height], [10, 20]);
+  assert.equal(contentItems[1].imageUrl, 'data:image/png;base64,QUJD');
+});
+
 function safariRequest(id, changes = {}) {
   return { method: 'mcpServer/elicitation/request', id, params: {
     threadId: 'thread-1', turnId: 'turn-1', serverName: 'cua_repl', environmentId: 'local',

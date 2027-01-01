@@ -84,16 +84,17 @@ impl Target {
         {
             actions.push("scroll")
         }
-        let mut value = String::new();
+        let mut value = None;
         if let Ok(v) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
-            value = v.CurrentValue().unwrap_or_default().to_string();
+            // A failed read cannot confirm a request to clear the field.
+            value = v.CurrentValue().ok().map(|s| s.to_string());
             if !v.CurrentIsReadOnly().map_err(|_| LOST)?.as_bool() {
                 actions.push("set_value")
             }
         } else if let Ok(toggle) =
             e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
         {
-            value = toggle.CurrentToggleState().map_err(|_| LOST)?.0.to_string();
+            value = Some(toggle.CurrentToggleState().map_err(|_| LOST)?.0.to_string());
         }
         t.push(
             e.clone(),

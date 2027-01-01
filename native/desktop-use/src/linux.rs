@@ -154,17 +154,21 @@ impl Object {
             if self.action(&["scroll up", "scroll down"]).is_some() {
                 actions.push("scroll")
             }
-            let mut value = String::new();
+            let mut value = None;
             if self.state(7)
                 && Self::owned(atspi_accessible_get_editable_text_iface(self.0)).is_ok()
             {
                 actions.push("set_value")
             }
-            if let Ok(text) = Self::owned(atspi_accessible_get_text_iface(self.0)) {
-                value = string(atspi_text_get_text(text.0, 0, 160, null_mut()))
-            }
             if self.state(4) {
-                value = "checked".into()
+                value = Some("checked".into());
+            } else if let Ok(text) = Self::owned(atspi_accessible_get_text_iface(self.0)) {
+                // Read beyond the entire 2048-byte edit budget. Tree::push
+                // separately caps the public preview at 160 characters.
+                let raw = atspi_text_get_text(text.0, 0, 4096, null_mut());
+                if !raw.is_null() {
+                    value = Some(string(raw));
+                }
             }
             t.push(
                 self.clone(),

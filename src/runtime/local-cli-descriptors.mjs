@@ -30,6 +30,7 @@ const DESCRIPTORS = Object.freeze({
   }),
   'grok-build': descriptor({
     id: 'grok-build', label: 'Grok Build', transport: 'acp', command: 'grok', args: ['--no-auto-update', 'agent', 'stdio'], versionArgs: ['version'], envOverride: 'CUPPET_GROK_BIN',
+    desktopToolBridge: true,
     loginHint: 'Run `grok login` in Terminal once, then retry.',
     cleanupSessions: deleteGrokSessions,
     cleanupRequiresProcessExit: true,
@@ -71,6 +72,7 @@ const DESCRIPTORS = Object.freeze({
   }),
   'mistral-vibe': descriptor({
     id: 'mistral-vibe', label: 'Mistral Vibe', transport: 'acp', command: 'vibe-acp', args: [], versionArgs: ['--version'], envOverride: 'CUPPET_VIBE_BIN',
+    desktopToolBridge: true,
     loginHint: 'Run `vibe --setup` in Terminal once and complete Mistral sign-in/setup, then retry.',
     environment: inherited => ({ ...inherited, VIBE_SESSION_LOGGING: '{"enabled":false}', VIBE_SESSION_LOGGING__ENABLED: 'false', VIBE_SESSION_LOGGING__GENERATE_TITLES: 'false' }),
   }),
