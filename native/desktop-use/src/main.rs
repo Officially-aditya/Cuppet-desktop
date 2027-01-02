@@ -570,9 +570,10 @@ impl<W: Window> Session<W> {
             }
             match self.checked_capture(&tree, None) {
                 Ok(frame) => {
+                    let (width, height) = pixels::size(tree.bounds);
                     result["image"] = json!(frame);
-                    result["width"] = json!(tree.bounds.w);
-                    result["height"] = json!(tree.bounds.h);
+                    result["width"] = json!(width);
+                    result["height"] = json!(height);
                 }
                 Err(NO_FRAME) => result["screenshotError"] = json!(NO_FRAME),
                 Err(error) => return Err(error),
@@ -591,6 +592,28 @@ impl<W: Window> Session<W> {
         self.previous = Some((tree, result["image"].as_str().map(str::to_owned)));
         Ok(result)
     }
+    // Clicking into an editor can change only keyboard focus or the selection.
+    // Require the same editor in both trees. A newly numbered ref, a missing
+    // selection or focus on an unrelated button cannot prove a text edit.
+    fn moved_text_cursor(before: &Tree<W::Element>, after: &Tree<W::Element>) -> bool {
+        let Some(index) = after.focused_ref else {
+            return false;
+        };
+        if !after.editable_values.contains_key(&index) {
+            return false;
+        }
+        let field = &after.entries[index - 1].1;
+        let Some((old, _)) = before.entries.iter().find(|(node, element)| {
+            before.editable_values.contains_key(&node.index) && W::same(element, field)
+        }) else {
+            return false;
+        };
+        before.focused_ref != Some(old.index)
+            || (before.selection != after.selection
+                && before.selected_field().is_some()
+                && after.selected_field().is_some())
+    }
+
     fn visible_effect(
         before: &Tree<W::Element>,
         after: &Tree<W::Element>,
@@ -664,17 +687,9 @@ impl<W: Window> Session<W> {
     ) -> Result<(Value, bool)> {
         let element = reference.map(|r| &before.entries[r - 1].1);
         let focusing = matches!(action, Action::Focus {});
-        let start = Instant::now();
-        let deadline = start + EFFECT_TIMEOUT;
-        // Some pointer and key actions only change pixels. Allow a short
-        // redraw before taking the single result frame. Missing controls
-        // still get the full read budget, even for these actions.
+        // Screenshot approval must not shorten the wait for a slow page.
+        let deadline = Instant::now() + EFFECT_TIMEOUT;
         let field_key = matches!(action, Action::Key { .. }) && before.selected_field().is_some();
-        let effect_deadline = if frame.is_some() && element.is_none() && !field_key {
-            start + READ_SETTLE_TIMEOUT
-        } else {
-            deadline
-        };
         // Enter on a known button is an activation. Require the same
         // evidence as a press. Submitting a field can update another control.
         let effect_reference = if matches!(action, Action::Key { key: Key::Enter }) {
@@ -717,6 +732,11 @@ impl<W: Window> Session<W> {
             let ready = match action {
                 Action::Focus {} => true,
                 Action::SetValue { .. } => edit.is_some(),
+                Action::Click { .. } | Action::DoubleClick { .. } | Action::Drag { .. }
+                    if Self::moved_text_cursor(before, &tree) =>
+                {
+                    true
+                }
                 // Moving the caret can dismiss a suggestion without a redraw.
                 Action::Key {
                     key: Key::Left | Key::Right | Key::Home | Key::End,
@@ -732,7 +752,7 @@ impl<W: Window> Session<W> {
                 Action::Key { key: Key::Tab } if Self::focus_moved(before, &tree) => true,
                 _ => Self::visible_effect(before, &tree, effect_reference),
             };
-            let remaining = effect_deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(Instant::now());
             if !interrupted && !ready && !remaining.is_zero() {
                 delay = (delay * 2).min(Duration::from_millis(500)).min(remaining);
                 continue;
@@ -771,7 +791,12 @@ impl<W: Window> Session<W> {
             return Ok((view, verified));
         }
     }
-    fn act(&mut self, snapshot: u64, reference: Option<usize>, action: Action) -> Result<Value> {
+    fn act(
+        &mut self,
+        snapshot: u64,
+        reference: Option<usize>,
+        mut action: Action,
+    ) -> Result<Value> {
         if let Err(error) = self.check() {
             self.previous = None;
             return Err(error);
@@ -818,8 +843,7 @@ impl<W: Window> Session<W> {
         let b = now.bounds;
         // A redacted view has no frame for visual input. It can still
         // support keyboard navigation and enabled controls elsewhere.
-        let point = |x: u32, y: u32| image && x < b.w && y < b.h;
-        let semantic = match &action {
+        let semantic = match &mut action {
             Action::Press {} => Some("press"),
             Action::SetValue { text }
                 if text.len() <= 2048 && !text.chars().any(char::is_control) =>
@@ -832,8 +856,15 @@ impl<W: Window> Session<W> {
             {
                 return Err(NO_FRAME);
             }
-            Action::Click { x, y } | Action::DoubleClick { x, y } if point(*x, *y) => None,
-            Action::Drag { x, y, end_x, end_y } if point(*x, *y) && point(*end_x, *end_y) => None,
+            Action::Click { x, y } | Action::DoubleClick { x, y } if image => {
+                (*x, *y) = pixels::window_point(b, *x, *y)?;
+                None
+            }
+            Action::Drag { x, y, end_x, end_y } if image => {
+                (*x, *y) = pixels::window_point(b, *x, *y)?;
+                (*end_x, *end_y) = pixels::window_point(b, *end_x, *end_y)?;
+                None
+            }
             Action::Focus {} | Action::Key { .. } => None,
             _ => return Err(DENIED),
         };

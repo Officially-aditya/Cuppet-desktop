@@ -402,10 +402,28 @@ async function checkInbox(screenshots) {
     assert.ok(opened.nodes.some(n => n.label === 'Application received'));
     assert.ok(!existsSync(join(dir, 'delete-pressed')), 'Searching must not activate another control');
 
+    // AXPress doesn't exercise mouse routing. Check actual WebKit events,
+    // including both button transitions and the entire drag, in this window.
+    let current = opened;
+    if (screenshots) {
+      for (const [action, label] of [['click', 'Delayed 1/1'], ['double_click', 'Double 3/3'], ['drag', 'Dragged 4/4']]) {
+        await sleep(250);
+        const view = await request(observeInbox);
+        assert.ok(view.image, view.screenshotError);
+        assert.equal(view.width, 480);
+        const y = view.height - 246; // Web view bottom + 48 points
+        const input = { action, x: 350, y, ...(action === 'drag' && { endX: 430, endY: y }) };
+        current = await request({ op: 'act', snapshotId: view.snapshotId, input });
+        assert.notEqual(current.status, 'unconfirmed', action);
+        assert.ok(current.nodes.some(n => n.label === label || n.value === label), 'Missing pointer result ' + label);
+      }
+      console.log('Verified single, double and drag event counts on a real WebKit control.');
+    }
+
     // These buttons only change labels inside the disposable local fixture.
-    const webDelete = opened.nodes.find(n => n.label.includes('Delete permanently'));
+    const webDelete = current.nodes.find(n => n.label.includes('Delete permanently'));
     assert.ok(webDelete?.actions.includes('press'), 'Missing WebKit dialog action');
-    const removed = await request(act(opened, webDelete, { action: 'press' }));
+    const removed = await request(act(current, webDelete, { action: 'press' }));
     assert.ok(removed.nodes.some(n => n.label.includes('Removed draft')));
     const remove = removed.nodes.find(n => n.label === 'Delete' && n.actions.includes('press'));
     assert.ok(remove, 'Missing AppKit Delete button');

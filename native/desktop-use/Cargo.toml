@@ -25,7 +25,7 @@ objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-screen-capture-kit = "0.3"
-objc2-app-kit = { version="0.3",default-features=false,features=["NSRunningApplication","NSWorkspace","libc"] }
+objc2-app-kit = { version="0.3",default-features=false,features=["NSRunningApplication","NSWorkspace","libc","NSEvent","NSGraphicsContext","objc2-core-graphics"] }
 block2 = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]

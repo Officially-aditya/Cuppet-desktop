@@ -158,7 +158,7 @@ function catalog(mode, images) {
       : [
           tool(
             'act',
-            'Perform one action using the latest snapshot. Use ref for press, set_value (replace with text) or scroll. For visual actions use window coordinates in the reported width and height from a screenshot. If paused, the window remains shared. Yield to user input, review the fresh controls and follow nextStep. In foreground mode only, use focus if needed when the user is idle. Verify the new state. Never retry an uncertain action. ' + desktopTaskGuidance,
+            'Perform one action using the latest snapshot. Use ref for press, set_value (replace with text) or scroll. Use pixel coordinates from the latest screenshot, measured from its top left. Its width and height already account for resizing. Check focusedRef before clicking a field that may already have focus. If paused, the window remains shared. Yield to user input, review the fresh controls and follow nextStep. In foreground mode only, use focus if needed when the user is idle. Verify the new state. Never retry an uncertain action. ' + desktopTaskGuidance,
             {
               snapshotId: integer,
               action: { type: 'string', enum: actions },

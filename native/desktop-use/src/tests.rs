@@ -16,6 +16,10 @@ struct Fake {
     inbox: bool,
     inline_code: bool,
     keyboard_focus: Cell<Option<bool>>,
+    focus_after_click: Option<bool>,
+    selection_after_click: Option<(usize, usize)>,
+    large_window: bool,
+    last_pointer: Cell<Option<(u32, u32, u32, u32)>>,
     edited_value: Option<String>,
     selection: Cell<Option<(usize, usize)>>,
     caret_on_key: Option<usize>,
@@ -97,8 +101,8 @@ impl Window for Fake {
         let mut t = Tree::new(Bounds {
             x: -50,
             y: 10,
-            w: 10,
-            h: 10,
+            w: if self.large_window { 1920 } else { 10 },
+            h: if self.large_window { 1080 } else { 10 },
         });
         t.push(
             self.replaced.get(),
@@ -183,6 +187,21 @@ impl Window for Fake {
     }
     fn perform(&self, _: Option<&bool>, action: &Action, _: Bounds, _: Mode) -> Result<()> {
         self.calls.set(self.calls.get() + 1);
+        match *action {
+            Action::Click { x, y } | Action::DoubleClick { x, y } => {
+                self.last_pointer.set(Some((x, y, x, y)));
+                if let Some(field) = self.focus_after_click {
+                    self.keyboard_focus.set(Some(field));
+                }
+                if let Some(selection) = self.selection_after_click {
+                    self.selection.set(Some(selection));
+                }
+            }
+            Action::Drag { x, y, end_x, end_y } => {
+                self.last_pointer.set(Some((x, y, end_x, end_y)));
+            }
+            _ => {}
+        }
         if matches!(action, Action::Key { key: Key::Tab }) && self.keyboard_focus.get().is_some() {
             self.keyboard_focus.set(Some(true));
         }
@@ -1045,6 +1064,120 @@ fn persistent_gaps_are_bounded_and_never_redispatch_input() {
 }
 
 #[test]
+fn pointer_coordinates_match_the_delivered_png_including_both_drag_endpoints() {
+    let mut s = session(Mode::Foreground, true);
+    s.target.large_window = true;
+    let view = s.observe(true).unwrap();
+    assert_eq!(view["width"], 1280);
+    assert_eq!(view["height"], 720);
+    for action in [
+        Action::Click { x: 1280, y: 719 },
+        Action::DoubleClick { x: 1, y: 720 },
+        Action::Drag {
+            x: 0,
+            y: 0,
+            end_x: 1,
+            end_y: 720,
+        },
+    ] {
+        assert_eq!(s.act(s.count, None, action), Err(DENIED));
+        s.observe(true).unwrap();
+    }
+    assert_eq!(s.target.calls.get(), 0);
+    for action in [
+        Action::Click { x: 640, y: 360 },
+        Action::DoubleClick { x: 640, y: 360 },
+    ] {
+        s.act(s.count, None, action).unwrap();
+        assert_eq!(s.target.last_pointer.get(), Some((960, 540, 960, 540)));
+    }
+    s.act(
+        s.count,
+        None,
+        Action::Drag {
+            x: 0,
+            y: 0,
+            end_x: 1279,
+            end_y: 719,
+        },
+    )
+    .unwrap();
+    assert_eq!(s.target.last_pointer.get(), Some((0, 0, 1919, 1079)));
+    assert_eq!(s.target.calls.get(), 3);
+}
+
+#[test]
+fn slow_click_waits_for_the_page_without_resending_or_burst_capture() {
+    let mut s = session(Mode::Foreground, true);
+    s.observe(true).unwrap();
+    // Four reads exceed the old screenshot-only deadline.
+    s.target.delayed_reads.set(4);
+    let view = s.act(1, None, Action::Click { x: 1, y: 2 }).unwrap();
+    assert_eq!(view["nodes"][0]["value"], "true");
+    assert_eq!(view["snapshotId"], 2);
+    assert!(!s.uncertain);
+    assert_eq!(s.target.calls.get(), 1);
+    assert_eq!(s.target.captures.get(), 3);
+}
+
+#[test]
+fn clicking_a_field_can_change_only_focus_or_caret_without_painting() {
+    let mut s = selected_field(true);
+    s.target.keyboard_focus.set(None);
+    s.target.focus_after_click = Some(false);
+    s.observe(true).unwrap();
+    let view = s.act(1, None, Action::Click { x: 1, y: 2 }).unwrap();
+    assert_eq!(view["focusedRef"], 1);
+    assert!(!s.uncertain);
+    s.target.selection_after_click = Some((1, 0));
+    s.act(2, None, Action::Click { x: 2, y: 2 }).unwrap();
+    assert!(!s.uncertain);
+    s.target.selection_after_click = Some((0, 4));
+    s.act(3, None, Action::DoubleClick { x: 2, y: 2 }).unwrap();
+    assert!(!s.uncertain);
+    assert_eq!(s.target.calls.get(), 3);
+}
+
+#[test]
+fn a_replacement_or_invalid_selection_does_not_prove_a_click_moved_the_cursor() {
+    let s = selected_field(true);
+    let before = s.target.read().unwrap();
+    for selection in [None, Some((usize::MAX, 2)), Some((8, 1))] {
+        s.target.selection.set(selection);
+        let after = s.target.read().unwrap();
+        assert!(!Session::<Fake>::moved_text_cursor(&before, &after));
+    }
+    // A replacement field has exactly the same text, role and ref.
+    s.target.replaced.set(true);
+    s.target.keyboard_focus.set(Some(true));
+    s.target.selection.set(Some((1, 0)));
+    let after = s.target.read().unwrap();
+    assert_eq!(before.nodes(), after.nodes());
+    assert!(!Session::<Fake>::moved_text_cursor(&before, &after));
+}
+
+#[test]
+fn a_noop_click_or_interrupted_focus_change_still_locks_control() {
+    for interrupted in [false, true] {
+        let mut s = selected_field(true);
+        if interrupted {
+            s.target.keyboard_focus.set(None);
+            s.target.focus_after_click = Some(false);
+            s.target.input_on_dispatch = true;
+        }
+        s.observe(true).unwrap();
+        let view = s.act(1, None, Action::Click { x: 1, y: 2 }).unwrap();
+        assert_eq!(view["status"], "unconfirmed");
+        assert_eq!(s.observe(false).unwrap()["status"], "unconfirmed");
+        assert_eq!(
+            s.act(3, None, Action::Key { key: Key::Enter }),
+            Err(UNCERTAIN)
+        );
+        assert_eq!(s.target.calls.get(), 1);
+    }
+}
+
+#[test]
 fn delayed_visual_and_key_effects_need_only_one_dispatch_and_one_result() {
     for action in [
         Action::Click { x: 1, y: 2 },
@@ -1743,6 +1876,39 @@ fn reject_invalid_inputs() {
         .is_err());
     assert_eq!(s.target.calls.get(), 0);
 }
+#[test]
+fn png_dimensions_and_pointer_mapping_agree_even_when_rounding_or_unscaled() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    for (w, h, width, height) in [
+        (1, 1, 1, 1),
+        (1280, 8, 1280, 8),
+        (1281, 3, 1280, 2),
+        (721, 1440, 640, 1280),
+        (1, 8192, 1, 1280),
+    ] {
+        let b = Bounds {
+            x: -1920,
+            y: -290,
+            w,
+            h,
+        };
+        let png = pixels::encode(b, &vec![0; (4 * w * h) as usize], (4 * w) as usize).unwrap();
+        let image = image::load_from_memory(&STANDARD.decode(png).unwrap()).unwrap();
+        assert_eq!((image.width(), image.height()), (width, height));
+        assert_eq!(pixels::size(b), (width, height));
+        for (x, y) in [(0, 0), (width / 2, height / 2), (width - 1, height - 1)] {
+            let (wx, wy) = pixels::window_point(b, x, y).unwrap();
+            assert!(wx < w && wy < h);
+            if (width, height) == (w, h) {
+                assert_eq!((wx, wy), (x, y));
+            }
+        }
+        for (x, y) in [(width, 0), (0, height), (u32::MAX, u32::MAX)] {
+            assert_eq!(pixels::window_point(b, x, y), Err(DENIED));
+        }
+    }
+}
+
 #[test]
 fn window_pixels() {
     let b = Bounds {

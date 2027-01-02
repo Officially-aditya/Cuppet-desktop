@@ -784,6 +784,26 @@ test('Enter goes through only on an approved foreground grant and cannot be used
   }
 });
 
+test('visual actions use the latest PNG bounds and pass both drag endpoints through exactly once', async t => {
+  const f = scriptedDesktop(t, req => req.op === 'observe'
+    ? restoredView(1, { width: 1280, height: 720, image: 'QUJD' })
+    : restoredView(2, { width: 640, height: 1024, image: 'REVG' }));
+  const desktop = await f.send('foreground', true);
+  const act = args => desktop.execute(call('act', args));
+  await desktop.execute(call('observe', { screenshot: true }));
+  const drag = { action: 'drag', x: 0, y: 0, endX: 1279, endY: 719 };
+  for (const invalid of [{ endX: 1280 }, { endY: 720 }, { x: -1 }, { y: 720 }]) {
+    const result = await act({ snapshotId: 1, ...drag, ...invalid });
+    assert.equal(JSON.parse(result.output).actionSent, false);
+  }
+  assert.ok((await act({ snapshotId: 1, ...drag })).success);
+  const click = { action: 'double_click', x: 639, y: 1023 };
+  const staleSize = await act({ snapshotId: 2, ...click, x: 640, y: 12 });
+  assert.equal(JSON.parse(staleSize.output).actionSent, false);
+  assert.ok((await act({ snapshotId: 2, ...click })).success);
+  assert.deepEqual(f.requests.filter(r => r.op === 'act').map(r => r.input), [drag, click]);
+});
+
 test('malformed actions do not reach the helper, corrected input uses the same live grant', async t => {
   const f = scriptedDesktop(t, () => restoredView(8, { width: 800, height: 600, image: 'QUJD' }));
   const desktop = await f.send();

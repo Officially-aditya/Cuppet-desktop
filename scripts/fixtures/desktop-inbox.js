@@ -29,7 +29,35 @@ function runInbox(env, dir) {
   web.loadHTMLStringBaseURL(
     '<button onclick="this.textContent=\'Application received\'">Open application confirmation</button>' +
     '<div role="dialog" aria-label="Confirm changes">' +
-    '<button aria-label="Delete permanently" onclick="this.setAttribute(\'aria-label\', \'Removed draft\')">Remove</button></div>', $.NSURL.URLWithString('about:blank'));
+    '<button aria-label="Delete permanently" onclick="this.setAttribute(\'aria-label\', \'Removed draft\')">Remove</button></div>' +
+    `<button id="pointer" style="position:absolute;right:0;top:0;width:140px;height:68px">Pointer test</button>
+     <input id="slider" type="range" value="0" aria-label="Drag here"
+            style="display:none;position:absolute;margin:0;left:326px;top:22px;height:20px;width:120px">
+     <script>
+       const target = document.getElementById('pointer');
+       const slider = document.getElementById('slider');
+       let downs = 0, ups = 0, intermediate = false;
+       target.onmousedown = () => downs++;
+       target.onmouseup = () => ups++;
+       target.onclick = e => {
+         if (downs === 1 && e.detail === 1) {
+           setTimeout(() => target.textContent = 'Delayed ' + downs + '/' + ups, 1250);
+         }
+       };
+       target.ondblclick = () => {
+         target.textContent = 'Double ' + downs + '/' + ups;
+         slider.style.display = 'block';
+       };
+       slider.onmousedown = () => downs++;
+       slider.oninput = () => {
+         if (slider.valueAsNumber > 5 && slider.valueAsNumber < 60) intermediate = true;
+       };
+       slider.onmouseup = () => {
+         ups++;
+         if (intermediate && slider.valueAsNumber >= 70 && slider.valueAsNumber <= 85)
+           target.textContent = 'Dragged ' + downs + '/' + ups;
+       };
+     </script>`, $.NSURL.URLWithString('about:blank'));
   const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(16, 148, 300, 26));
   field.setAccessibilityLabel('Search mail');
   win.contentView.addSubview(field);

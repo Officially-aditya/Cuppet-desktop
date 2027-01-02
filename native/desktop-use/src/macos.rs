@@ -1,9 +1,14 @@
 use super::*;
 use block2::RcBlock;
 use objc2::{rc::Retained, AnyThread};
-use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
-use objc2_core_graphics::{CGDataProvider, CGImage, CGRectIntersectsRect};
-use objc2_foundation::{NSError, NSRect, NSString};
+use objc2_app_kit::{
+    NSApplicationActivationOptions, NSEvent, NSEventModifierFlags, NSEventType,
+    NSRunningApplication, NSWorkspace,
+};
+use objc2_core_graphics::{
+    CGDataProvider, CGDisplayBounds, CGEvent, CGImage, CGMainDisplayID, CGRectIntersectsRect,
+};
+use objc2_foundation::{NSError, NSPoint, NSProcessInfo, NSRect, NSString};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
 };
@@ -47,9 +52,7 @@ extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
-    fn CGEventCreateMouseEvent(source: Ref, kind: u32, p: Point, button: u32) -> Ref;
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
-    fn CGEventSetIntegerValueField(event: Ref, field: u32, value: i64);
     fn CGEventSetFlags(event: Ref, flags: u64);
     fn CGEventPostToPid(pid: i32, event: Ref);
 }
@@ -363,16 +366,41 @@ impl Target {
             && self.ax.matches("AXFocusedWindow", &self.window)
     }
     fn focus(&self) -> Result<()> {
-        self.app
-            .activateWithOptions(NSApplicationActivationOptions::empty());
-        self.window.perform("AXRaise")?;
-        for _ in 0..15 {
+        // Activation is asynchronous. Activating an already active app can
+        // also switch back to its previous key window after AXRaise.
+        let baseline = inputs();
+        if !self.is_focused() {
+            if !self.app.isActive() {
+                self.app
+                    .activateWithOptions(NSApplicationActivationOptions::empty());
+            }
+            if inputs() != baseline {
+                return Err(INTERRUPTED);
+            }
+            self.window.perform("AXRaise").map_err(|_| UNFOCUSED)?;
+        }
+        // The key window can be published before its first responder. Wait
+        // for stable focus without reactivating, raising or sending input
+        // again. Some windows never expose a focused control.
+        let mut consecutive = 0;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            if inputs() != baseline {
+                return Err(INTERRUPTED);
+            }
             if self.is_focused() {
-                return Ok(());
+                consecutive += 1;
+                if consecutive >= 2
+                    && (self.ax.attr("AXFocusedUIElement").is_some() || consecutive >= 6)
+                {
+                    return Ok(());
+                }
+            } else {
+                consecutive = 0;
             }
             std::thread::sleep(Duration::from_millis(40));
         }
-        Err("Bring the selected window to the front")
+        Err(UNFOCUSED)
     }
     fn walk(&self, t: &mut Tree<Handle>, e: Handle, d: u8) -> Result<()> {
         if d > 32 || t.entries.len() >= LIMIT {
@@ -463,15 +491,24 @@ impl Target {
         }
         Ok(())
     }
-    fn mouse(&self, b: Bounds, x: u32, y: u32, kind: u32, count: i64) -> Result<()> {
+    fn mouse(&self, b: Bounds, x: u32, y: u32, kind: NSEventType, count: isize) -> Result<()> {
+        // Only the first down may be refused as unsent. After it, a lost
+        // window, changed hit or interruption must never invite a retry.
+        let refuse = |error| {
+            if kind == NSEventType::LeftMouseDown && count == 1 {
+                error
+            } else {
+                UNCERTAIN
+            }
+        };
+        self.guard().map_err(refuse)?;
+        if self.window.bounds().map_err(|_| refuse(WINDOW_BOUNDS))? != b {
+            return Err(refuse(STALE));
+        }
+        let window_id = self.selected_id.ok_or(LOST)?;
+        // Hit-test in screen space, but never use screen coordinates to
+        // dispatch to a particular window in another process.
         unsafe {
-            self.guard().map_err(|e| {
-                if kind == 1 && count == 1 {
-                    e
-                } else {
-                    UNCERTAIN
-                }
-            })?;
             let p = Point {
                 x: b.x as f64 + x as f64,
                 y: b.y as f64 + y as f64,
@@ -479,35 +516,107 @@ impl Target {
             let mut r = null_mut();
             let system = Handle::owned(AXUIElementCreateSystemWide()).ok_or(LOST)?;
             if AXUIElementCopyElementAtPosition(system.0, p.x as f32, p.y as f32, &mut r) != 0 {
-                return Err(DENIED);
+                return Err(refuse(STALE));
             }
             let hit = Handle::owned(r).ok_or(LOST)?;
             let role = hit.label("AXRole");
-            if !hit.belongs_to(&self.window)
-                || safety::protected_role(&role)
+            if !hit.belongs_to(&self.window) {
+                return Err(refuse(STALE));
+            }
+            if safety::protected_role(&role)
                 || safety::protected_role(&hit.label("AXSubrole"))
                 || safety::credential_input(&role, &hit.label("AXTitle"), false)
                 || safety::credential_input(&role, &hit.label("AXDescription"), false)
             {
                 return Err(DENIED);
             }
-            let event =
-                Handle::owned(CGEventCreateMouseEvent(null_mut(), kind, p, 0)).ok_or(DENIED)?;
-            CGEventSetIntegerValueField(event.0, 1, count);
-            CGEventSetFlags(event.0, 0);
-            if let Err(error) = self.check_control(Mode::Foreground, false) {
-                // Only the first mouse-down can be safely refused as unsent.
-                return Err(if kind == 1 && count == 1 {
-                    error
-                } else {
-                    UNCERTAIN
-                });
-            }
-            CGEventPostToPid(self.app.processIdentifier(), event.0);
-            Ok(())
         }
+        let event = window_mouse_event(window_id, x, y, kind, count).map_err(refuse)?;
+        if self.window.window_id()? != window_id {
+            return Err(LOST);
+        }
+        self.check_control(Mode::Foreground, false)
+            .map_err(refuse)?;
+        CGEvent::post_to_pid(self.app.processIdentifier(), Some(&event));
+        Ok(())
     }
 }
+
+// A bare CGEvent posted to a PID decodes as windowNumber 0. AppKit needs
+// the destination in the event itself. The helper owns no NSWindow, so
+// AppKit flips y against the primary display when serializing the event.
+// The resulting CGEvent must contain the top-left *window* point.
+fn window_mouse_event(
+    window_id: u32,
+    x: u32,
+    y: u32,
+    kind: NSEventType,
+    count: isize,
+) -> Result<Retained<CGEvent>> {
+    if window_id == 0 {
+        return Err(LOST);
+    }
+    let height = CGDisplayBounds(CGMainDisplayID()).size.height;
+    if !height.is_finite() || height <= 0.0 {
+        return Err(STALE);
+    }
+    let mouse = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        NSPoint::new(x as f64, height - y as f64),
+        NSEventModifierFlags::empty(),
+        NSProcessInfo::processInfo().systemUptime(),
+        window_id as isize,
+        None,
+        0,
+        count,
+        if kind == NSEventType::LeftMouseUp { 0.0 } else { 1.0 },
+    ).ok_or(DENIED)?;
+    let event = mouse.CGEvent().ok_or(DENIED)?;
+    // A display change between the two conversions can invalidate the point.
+    if CGEvent::location(Some(&event)) != NSPoint::new(x as f64, y as f64) {
+        return Err(STALE);
+    }
+    Ok(event)
+}
+
+#[test]
+fn pid_mouse_events_preserve_window_and_local_point_across_serialization() {
+    // No input is posted. Decode the wire representation like the target
+    // process, without relying on the NSEvent instance that created it.
+    use NSEventType as Kind;
+    assert!(matches!(
+        window_mouse_event(0, 0, 0, Kind::LeftMouseDown, 1),
+        Err(LOST)
+    ));
+    if CGDisplayBounds(CGMainDisplayID()).size.height <= 0.0 {
+        // Headless runners can only exercise the no-display refusal.
+        assert!(matches!(
+            window_mouse_event(1234, 546, 203, Kind::LeftMouseDown, 1),
+            Err(STALE)
+        ));
+        return;
+    }
+    for (id, x, y, kind, count) in [
+        (1234, 546, 203, Kind::LeftMouseDown, 1),
+        (1234, 546, 203, Kind::LeftMouseUp, 1),
+        (1235, 0, 0, Kind::LeftMouseDown, 2),
+        (1235, 0, 0, Kind::LeftMouseUp, 2),
+        (1236, 1300, 2050, Kind::LeftMouseDragged, 1),
+    ] {
+        let event = window_mouse_event(id, x, y, kind, count).unwrap();
+        let bytes = CGEvent::new_data(None, Some(&event)).unwrap();
+        let received = CGEvent::from_data(None, Some(&bytes)).unwrap();
+        let decoded = NSEvent::eventWithCGEvent(&received).unwrap();
+        assert_eq!(decoded.windowNumber(), id as isize);
+        assert_eq!(decoded.r#type(), kind);
+        assert_eq!(decoded.clickCount(), count);
+        assert_eq!(
+            CGEvent::location(Some(&received)),
+            NSPoint::new(x as f64, y as f64)
+        );
+    }
+}
+
 // Stage Manager can report an off-display thumbnail as "on screen" even
 // while Accessibility still reports the full window at its old position.
 fn check_capture_frame(frame: NSRect, displays: impl IntoIterator<Item = NSRect>) -> Result<()> {
@@ -732,7 +841,7 @@ impl Window for Target {
         }
         self.check_control(mode, matches!(a, Action::Focus {}))?;
         match *a {
-            Action::Focus {} => self.focus().map_err(|_| UNFOCUSED),
+            Action::Focus {} => self.focus(),
             Action::Key { key } => unsafe {
                 let code = [123, 124, 126, 125, 48, 53, 115, 119, 36][key as usize];
                 for down in [true, false] {
@@ -749,23 +858,26 @@ impl Window for Target {
                 } else {
                     2
                 } {
-                    self.mouse(b, x, y, 1, count)?;
-                    self.mouse(b, x, y, 2, count)?;
+                    self.mouse(b, x, y, NSEventType::LeftMouseDown, count)?;
+                    self.mouse(b, x, y, NSEventType::LeftMouseUp, count)?;
                 }
                 Ok(())
             }
             Action::Drag { x, y, end_x, end_y } => {
-                self.mouse(b, x, y, 1, 1)?;
+                self.mouse(b, x, y, NSEventType::LeftMouseDown, 1)?;
+                // Space out samples so AppKit doesn't coalesce the entire
+                // drag into one jump at the release point.
                 for i in 1..=10 {
+                    std::thread::sleep(Duration::from_millis(16));
                     self.mouse(
                         b,
                         (x * (10 - i) + end_x * i) / 10,
                         (y * (10 - i) + end_y * i) / 10,
-                        6,
+                        NSEventType::LeftMouseDragged,
                         1,
                     )?;
                 }
-                self.mouse(b, end_x, end_y, 2, 1)
+                self.mouse(b, end_x, end_y, NSEventType::LeftMouseUp, 1)
             }
             _ => Err(DENIED),
         }
